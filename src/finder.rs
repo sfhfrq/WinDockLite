@@ -121,6 +121,15 @@ pub fn register_class(hinstance: HINSTANCE) -> windows::core::Result<()> {
     Ok(())
 }
 
+pub fn open_directory(dir: PathBuf) {
+    if dir.exists() {
+        if let Ok(mut s) = state().lock() {
+            s.current_dir = dir;
+        }
+    }
+    open_or_focus();
+}
+
 pub fn open_or_focus() {
     let existing = state().lock().ok().and_then(|s| s.hwnd);
     if let Some(hwnd) = existing {

@@ -8,12 +8,11 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA,
-    WS_EX_LAYERED,
+    LWA_COLORKEY, WS_EX_LAYERED,
 };
 
-/// Applies a crisp, 100%-visible macOS-style translucent dark glass appearance using
-/// native Windows DWM dark mode + rounded corners + Win32 layered alpha transparency.
-/// Avoids the GDI alpha=0 invisibility bug of raw Acrylic while keeping GPU/RAM overhead near zero.
+/// Applies a crisp, 100%-visible macOS-style translucent glass appearance using
+/// native Windows DWM + Win32 layered alpha transparency.
 pub fn apply_glass(hwnd: HWND, rounded_corners: bool, alpha: u8) {
     unsafe {
         let dark_mode: BOOL = BOOL(1);
@@ -37,5 +36,16 @@ pub fn apply_glass(hwnd: HWND, rounded_corners: bool, alpha: u8) {
         let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
         let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_LAYERED.0 as i32);
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+    }
+}
+
+/// Applies layered translucency + chroma transparency (`LWA_COLORKEY | LWA_ALPHA`)
+/// so floating shapes (like the macOS dock shelf and hover tooltips) have 100% transparent
+/// margins without needing a heavy Direct3D swapchain.
+pub fn apply_floating_glass(hwnd: HWND, transparent_key: COLORREF, alpha: u8) {
+    unsafe {
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_LAYERED.0 as i32);
+        let _ = SetLayeredWindowAttributes(hwnd, transparent_key, alpha, LWA_COLORKEY | LWA_ALPHA);
     }
 }

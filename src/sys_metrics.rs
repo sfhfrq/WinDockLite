@@ -20,7 +20,6 @@ pub enum NetworkKind {
 #[derive(Debug, Clone, Default)]
 pub struct SystemMetrics {
     pub cpu_percent: u32,
-    pub ram_used_mb: u64,
     pub ram_percent: u32,
     pub battery_percent: Option<u8>,
     pub battery_charging: bool,
@@ -47,14 +46,13 @@ impl MetricsCollector {
 
     pub fn collect(&mut self) -> SystemMetrics {
         let cpu_percent = self.sample_cpu();
-        let (ram_used_mb, ram_percent) = sample_memory();
+        let ram_percent = sample_memory_percent();
         let (battery_percent, battery_charging) = sample_battery();
         let network = sample_network();
         let time_str = sample_local_time();
 
         SystemMetrics {
             cpu_percent,
-            ram_used_mb,
             ram_percent,
             battery_percent,
             battery_charging,
@@ -106,20 +104,17 @@ fn filetime_to_u64(ft: FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
 }
 
-fn sample_memory() -> (u64, u32) {
+fn sample_memory_percent() -> u32 {
     let mut mem = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
 
     if unsafe { GlobalMemoryStatusEx(&mut mem) }.is_err() {
-        return (0, 0);
+        return 0;
     }
 
-    let total_mb = mem.ullTotalPhys / (1024 * 1024);
-    let avail_mb = mem.ullAvailPhys / (1024 * 1024);
-    let used_mb = total_mb.saturating_sub(avail_mb);
-    (used_mb, mem.dwMemoryLoad)
+    mem.dwMemoryLoad
 }
 
 fn sample_battery() -> (Option<u8>, bool) {

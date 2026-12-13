@@ -40,17 +40,14 @@ flowchart TB
 
 ## Features
 
-- **Native DWM Glass UI (`dwm_glass.rs`)**: Uses Windows DWM Acrylic translucency + rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`) with zero continuous GPU render loop.
-- **macOS Top Menu Bar & Control Center (`topbar.rs`)**:
-  - `WinDockLite` system menu (Finder, Terminal, Task Manager, Empty Trash, Stop/Restore `explorer.exe`, Exit)
-  - Active foreground window title
-  - Live **Network/Wi-Fi**, **Master Volume** (left-click to mute, scroll wheel to adjust ±5%), **Battery % / Charging**, **CPU %**, **RAM (MB)**, and **Clock**
-  - Minimalist **3rd-party System Tray** listener (`tray_host.rs`) when `explorer.exe` is replaced
-- **macOS Glass Bottom Dock + Trash (`dock.rs`, `trash.rs`)**:
-  - Pinned launchers (`Finder`, `Term`, `Notes`)
-  - Live running top-level windows with extracted native window icons (`WM_GETICON`) and active dot indicator
-  - Right-click any running window tile to close it
-  - Built-in **Trash** button at the far right with live Recycle Bin item count and one-click `Empty Trash`
+- **macOS Frosted Glass Icon Dock + Hover Magnification (`dock.rs`, `gdiplus_util.rs`)**:
+  - Floating translucent frosted-glass dock shelf with pure icon-only macOS styling, hover zoom + floating tooltip bubble, vertical divider, active-app dot indicators, **Finder**, **Launchpad**, **Terminal**, live running app icons (`WM_GETICON`), **Downloads**, and **Trash** with Recycle Bin item count & `Empty Trash`
+- **Fullscreen macOS Launchpad (`launchpad.rs`)**:
+  - 7×5 frosted glass app launcher grid auto-populated from Windows Start Menu shortcuts with native extracted icons, instant type-to-search filtering, keyboard & mouse-wheel pagination (`Esc` to close, `Enter` to launch)
+- **Frosted macOS Menu Bar & Control Center (`topbar.rs`)**:
+  - Crisp light-glass macOS menu bar with system menu, active app title, `File` / `Apps` / `Go` / `System` menus, vector **Wi-Fi**, **Speaker/Audio** (click mute, scroll wheel ±5%), **Battery** icon + %, live **CPU/RAM**, **Clock**, **Spotlight Search**, minimalist 3rd-party **System Tray**, and `Exit`
+- **Wallpaper-Aware Desktop Canvas (`desktop.rs`)**:
+  - Renders your existing Windows desktop wallpaper automatically when `explorer.exe` is stopped (read-only Registry lookup) with a fast custom right-click menu
 - **Lightweight Finder (`finder.rs`)**:
   - Pure `std::fs` directory browser with sidebar shortcuts (`Home`, `Desktop`, `Documents`, `Downloads`, Drives)
   - Custom fast right-click context menu (`Open`, `Open Folder in Terminal`, `Copy`, `Cut`, `Paste Here`, `Move to Trash`, `Delete Permanently`) — zero third-party Explorer shell extension lag
