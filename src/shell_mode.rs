@@ -102,3 +102,52 @@ pub fn start_explorer_process() {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }
+
+/// Hides the native Windows taskbar (`Shell_TrayWnd`) if Windows spawned `explorer.exe`
+/// (for instance after opening full classic Control Panel).
+pub fn hide_native_taskbar_if_present() {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(w!("Shell_TrayWnd"), None) {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        if let Ok(hwnd) = FindWindowW(w!("Shell_SecondaryTrayWnd"), None) {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+/// Opens Windows 11 Settings (`ms-settings:`) — runs in `SystemSettings.exe` without `explorer.exe`.
+pub fn open_windows_settings() {
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            w!("open"),
+            w!("ms-settings:"),
+            None,
+            None,
+            SW_SHOW,
+        );
+    }
+}
+
+/// Opens a classic Control Panel `.cpl` applet directly via `rundll32.exe` WITHOUT starting `explorer.exe`.
+pub fn open_cpl_applet(cpl: &str) {
+    let _ = Command::new("rundll32.exe")
+        .args(["shell32.dll,Control_RunDLL", cpl])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+/// Opens the full classic Control Panel window (`control.exe`) and automatically keeps
+/// the Windows taskbar hidden so it never overlaps WinDockLite's Dock.
+pub fn open_control_panel_full() {
+    let _ = Command::new("control.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    std::thread::spawn(|| {
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            hide_native_taskbar_if_present();
+        }
+    });
+}

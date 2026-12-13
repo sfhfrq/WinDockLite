@@ -41,9 +41,16 @@ const MENU_LAUNCHPAD: u32 = 2;
 const MENU_TERMINAL: u32 = 3;
 const MENU_TASKMGR: u32 = 4;
 const MENU_SETTINGS: u32 = 5;
-const MENU_EMPTY_TRASH: u32 = 6;
-const MENU_TOGGLE_EXPLORER: u32 = 7;
-const MENU_EXIT: u32 = 8;
+const MENU_CONTROL_PANEL: u32 = 6;
+const MENU_CPL_PROGRAMS: u32 = 7;
+const MENU_CPL_SOUND: u32 = 8;
+const MENU_CPL_NETWORK: u32 = 9;
+const MENU_CPL_POWER: u32 = 10;
+const MENU_CPL_SYSTEM: u32 = 11;
+const MENU_CPL_DATETIME: u32 = 12;
+const MENU_EMPTY_TRASH: u32 = 13;
+const MENU_TOGGLE_EXPLORER: u32 = 14;
+const MENU_EXIT: u32 = 15;
 
 const GO_HOME: u32 = 20;
 const GO_DESKTOP: u32 = 21;
@@ -291,7 +298,23 @@ unsafe fn show_system_menu(hwnd: HWND) {
     let _ = AppendMenuW(menu, MF_STRING, MENU_FINDER as usize, w!("Open Finder"));
     let _ = AppendMenuW(menu, MF_STRING, MENU_LAUNCHPAD as usize, w!("Launchpad (All Apps)"));
     let _ = AppendMenuW(menu, MF_STRING, MENU_TERMINAL as usize, w!("Open Terminal"));
-    let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS as usize, w!("System Preferences..."));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+    let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS as usize, w!("Windows Settings"));
+    let _ = AppendMenuW(menu, MF_STRING, MENU_CONTROL_PANEL as usize, w!("Control Panel (Full)"));
+    if let Ok(cpl_sub) = CreatePopupMenu() {
+        let _ = AppendMenuW(cpl_sub, MF_STRING, MENU_CPL_PROGRAMS as usize, w!("Programs & Features (appwiz.cpl)"));
+        let _ = AppendMenuW(cpl_sub, MF_STRING, MENU_CPL_SOUND as usize, w!("Sound Settings (mmsys.cpl)"));
+        let _ = AppendMenuW(cpl_sub, MF_STRING, MENU_CPL_NETWORK as usize, w!("Network Connections (ncpa.cpl)"));
+        let _ = AppendMenuW(cpl_sub, MF_STRING, MENU_CPL_POWER as usize, w!("Power Options (powercfg.cpl)"));
+        let _ = AppendMenuW(cpl_sub, MF_STRING, MENU_CPL_SYSTEM as usize, w!("System Properties (sysdm.cpl)"));
+        let _ = AppendMenuW(cpl_sub, MF_STRING, MENU_CPL_DATETIME as usize, w!("Date & Time (timedate.cpl)"));
+        let _ = AppendMenuW(
+            menu,
+            windows::Win32::UI::WindowsAndMessaging::MF_POPUP,
+            cpl_sub.0 as usize,
+            w!("Control Panel Applets (No Explorer)"),
+        );
+    }
     let _ = AppendMenuW(menu, MF_STRING, MENU_TASKMGR as usize, w!("Task Manager"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, MF_STRING, MENU_EMPTY_TRASH as usize, w!("Empty Trash"));
@@ -320,9 +343,14 @@ unsafe fn show_system_menu(hwnd: HWND) {
         MENU_TERMINAL => {
             ShellExecuteW(None, w!("open"), w!("wt.exe"), None, None, SW_SHOW);
         }
-        MENU_SETTINGS => {
-            ShellExecuteW(None, w!("open"), w!("ms-settings:"), None, None, SW_SHOW);
-        }
+        MENU_SETTINGS => shell_mode::open_windows_settings(),
+        MENU_CONTROL_PANEL => shell_mode::open_control_panel_full(),
+        MENU_CPL_PROGRAMS => shell_mode::open_cpl_applet("appwiz.cpl"),
+        MENU_CPL_SOUND => shell_mode::open_cpl_applet("mmsys.cpl"),
+        MENU_CPL_NETWORK => shell_mode::open_cpl_applet("ncpa.cpl"),
+        MENU_CPL_POWER => shell_mode::open_cpl_applet("powercfg.cpl"),
+        MENU_CPL_SYSTEM => shell_mode::open_cpl_applet("sysdm.cpl"),
+        MENU_CPL_DATETIME => shell_mode::open_cpl_applet("timedate.cpl"),
         MENU_TASKMGR => {
             ShellExecuteW(None, w!("open"), w!("taskmgr.exe"), None, None, SW_SHOW);
         }

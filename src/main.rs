@@ -12,7 +12,6 @@ mod launchpad;
 mod shell_mode;
 mod sys_metrics;
 mod topbar;
-mod traffic_lights;
 mod trash;
 mod tray_host;
 
@@ -65,7 +64,6 @@ fn run(replace_explorer: bool) -> windows::core::Result<()> {
 
     let topbar_hwnd = topbar::create(hinstance)?;
     let _dock_hwnd = dock::create(hinstance, topbar_hwnd, desktop_hwnd)?;
-    let _traffic_hwnd = traffic_lights::create(hinstance)?;
 
     let mut msg = MSG::default();
     unsafe {

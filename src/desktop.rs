@@ -25,9 +25,11 @@ use crate::trash;
 const CMD_OPEN_FINDER: u32 = 1;
 const CMD_OPEN_LAUNCHPAD: u32 = 2;
 const CMD_OPEN_TERMINAL: u32 = 3;
-const CMD_EMPTY_TRASH: u32 = 4;
-const CMD_RESTORE_EXPLORER: u32 = 5;
-const CMD_EXIT_SHELL: u32 = 6;
+const CMD_OPEN_SETTINGS: u32 = 4;
+const CMD_OPEN_CP: u32 = 5;
+const CMD_EMPTY_TRASH: u32 = 6;
+const CMD_RESTORE_EXPLORER: u32 = 7;
+const CMD_EXIT_SHELL: u32 = 8;
 
 static WALLPAPER_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
@@ -145,6 +147,9 @@ unsafe extern "system" fn desktop_wnd_proc(
                 );
                 let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_TERMINAL as usize, w!("Open Terminal"));
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS as usize, w!("Windows Settings"));
+                let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CP as usize, w!("Control Panel"));
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
                 let _ = AppendMenuW(menu, MF_STRING, CMD_EMPTY_TRASH as usize, w!("Empty Trash"));
                 let _ = AppendMenuW(
                     menu,
@@ -175,6 +180,8 @@ unsafe extern "system" fn desktop_wnd_proc(
                     CMD_OPEN_TERMINAL => {
                         ShellExecuteW(None, w!("open"), w!("wt.exe"), None, None, SW_SHOW);
                     }
+                    CMD_OPEN_SETTINGS => shell_mode::open_windows_settings(),
+                    CMD_OPEN_CP => shell_mode::open_control_panel_full(),
                     CMD_EMPTY_TRASH => {
                         let _ = trash::empty_trash(Some(hwnd));
                     }

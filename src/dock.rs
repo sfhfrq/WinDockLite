@@ -33,6 +33,7 @@ use crate::finder;
 use crate::gdiplus_util;
 use crate::icon_pack;
 use crate::launchpad;
+use crate::shell_mode;
 use crate::trash::{self, TrashInfo};
 
 pub const DOCK_HEIGHT: i32 = 86;
@@ -47,12 +48,20 @@ const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 const CMD_CLOSE_WIN: u32 = 1;
 const CMD_EMPTY_TRASH: u32 = 2;
+const CMD_OPEN_SETTINGS: u32 = 3;
+const CMD_OPEN_CP_FULL: u32 = 4;
+const CMD_OPEN_CPL_PROGRAMS: u32 = 5;
+const CMD_OPEN_CPL_SOUND: u32 = 6;
+const CMD_OPEN_CPL_NETWORK: u32 = 7;
+const CMD_OPEN_CPL_POWER: u32 = 8;
+const CMD_OPEN_CPL_SYSTEM: u32 = 9;
 
 #[derive(Clone)]
 enum DockItemKind {
     Finder,
     Launchpad,
     Terminal,
+    Settings,
     Window {
         hwnd: HWND,
         is_fg: bool,
@@ -402,6 +411,11 @@ fn sync_items_if_changed(dock_hwnd: HWND, force: bool) {
             kind: DockItemKind::Terminal,
             rect: RECT::default(),
         },
+        DockItem {
+            label: String::from("Settings"),
+            kind: DockItemKind::Settings,
+            rect: RECT::default(),
+        },
     ];
 
     for (hwnd, title, is_fg) in ordered_windows {
@@ -591,6 +605,10 @@ unsafe extern "system" fn dock_wnd_proc(
                         launchpad::hide();
                         ShellExecuteW(None, w!("open"), w!("wt.exe"), None, None, SW_SHOW);
                     }
+                    DockItemKind::Settings => {
+                        launchpad::hide();
+                        shell_mode::open_windows_settings();
+                    }
                     DockItemKind::Downloads => {
                         launchpad::hide();
                         if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
@@ -685,6 +703,47 @@ unsafe extern "system" fn dock_wnd_proc(
                             s.menu_open = false;
                         }
                     }
+                    DockItemKind::Settings => {
+                        if let Ok(mut s) = state().lock() {
+                            s.menu_open = true;
+                        }
+                        if let Ok(menu) = CreatePopupMenu() {
+                            let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS as usize, w!("Windows Settings"));
+                            let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CP_FULL as usize, w!("Control Panel (Full)"));
+                            let _ = AppendMenuW(menu, windows::Win32::UI::WindowsAndMessaging::MF_SEPARATOR, 0, None);
+                            let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CPL_PROGRAMS as usize, w!("Programs & Features (appwiz.cpl)"));
+                            let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CPL_SOUND as usize, w!("Sound (mmsys.cpl)"));
+                            let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CPL_NETWORK as usize, w!("Network (ncpa.cpl)"));
+                            let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CPL_POWER as usize, w!("Power Options (powercfg.cpl)"));
+                            let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CPL_SYSTEM as usize, w!("System Properties (sysdm.cpl)"));
+                            let mut pt = POINT::default();
+                            let _ = GetCursorPos(&mut pt);
+                            let cmd = TrackPopupMenu(
+                                menu,
+                                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
+                                pt.x,
+                                pt.y - 180,
+                                0,
+                                hwnd,
+                                None,
+                            )
+                            .0 as u32;
+                            let _ = DestroyMenu(menu);
+                            match cmd {
+                                CMD_OPEN_SETTINGS => shell_mode::open_windows_settings(),
+                                CMD_OPEN_CP_FULL => shell_mode::open_control_panel_full(),
+                                CMD_OPEN_CPL_PROGRAMS => shell_mode::open_cpl_applet("appwiz.cpl"),
+                                CMD_OPEN_CPL_SOUND => shell_mode::open_cpl_applet("mmsys.cpl"),
+                                CMD_OPEN_CPL_NETWORK => shell_mode::open_cpl_applet("ncpa.cpl"),
+                                CMD_OPEN_CPL_POWER => shell_mode::open_cpl_applet("powercfg.cpl"),
+                                CMD_OPEN_CPL_SYSTEM => shell_mode::open_cpl_applet("sysdm.cpl"),
+                                _ => {}
+                            }
+                        }
+                        if let Ok(mut s) = state().lock() {
+                            s.menu_open = false;
+                        }
+                    }
                     DockItemKind::Trash(_) => {
                         let _ = trash::empty_trash(Some(hwnd));
                         sync_items_if_changed(hwnd, true);
@@ -759,6 +818,11 @@ unsafe extern "system" fn dock_wnd_proc(
                         DockItemKind::Terminal => {
                             if !icon_pack::draw_named_icon(g, "terminal", ix, iy, icon_sz) {
                                 gdiplus_util::draw_terminal_icon(g, ix as f32, iy as f32, icon_sz as f32);
+                            }
+                        }
+                        DockItemKind::Settings => {
+                            if !icon_pack::draw_named_icon(g, "preferences", ix, iy, icon_sz) {
+                                gdiplus_util::fill_round_rect(g, ix as f32, iy as f32, icon_sz as f32, icon_sz as f32, 10.0, 0xFF70_7886);
                             }
                         }
                         DockItemKind::Downloads => {
