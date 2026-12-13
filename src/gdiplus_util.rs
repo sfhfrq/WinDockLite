@@ -212,9 +212,8 @@ pub unsafe fn draw_trash_icon(g: *mut GpGraphics, x: f32, y: f32, size: f32, has
     }
 }
 
-/// Top Bar crisp dark vector Wi-Fi arcs.
-pub unsafe fn draw_wifi_icon(g: *mut GpGraphics, x: f32, y: f32, size: f32, connected: bool) {
-    let color = if connected { 0xFF1A_1A1E } else { 0x8870_7078 };
+/// Top Bar or Flyout crisp vector Wi-Fi arcs in any ARGB color.
+pub unsafe fn draw_wifi_icon_colored(g: *mut GpGraphics, x: f32, y: f32, size: f32, color: u32) {
     let mut pen: *mut GpPen = std::ptr::null_mut();
     let _ = GdipCreatePen1(color, 1.6, UnitPixel, &mut pen);
     if !pen.is_null() {
@@ -223,6 +222,23 @@ pub unsafe fn draw_wifi_icon(g: *mut GpGraphics, x: f32, y: f32, size: f32, conn
         let _ = GdipDeletePen(pen);
     }
     fill_circle(g, x + size * 0.50, y + size * 0.76, size * 0.10, color);
+}
+
+/// Top Bar crisp dark vector Wi-Fi arcs.
+pub unsafe fn draw_wifi_icon(g: *mut GpGraphics, x: f32, y: f32, size: f32, connected: bool) {
+    let color = if connected { 0xFF1A_1A1E } else { 0x8870_7078 };
+    draw_wifi_icon_colored(g, x, y, size, color);
+}
+
+/// Small macOS padlock icon for secured Wi-Fi rows.
+pub unsafe fn draw_lock_icon(g: *mut GpGraphics, x: f32, y: f32, size: f32, color: u32) {
+    let mut pen: *mut GpPen = std::ptr::null_mut();
+    let _ = GdipCreatePen1(color, 1.4, UnitPixel, &mut pen);
+    if !pen.is_null() {
+        let _ = GdipDrawArc(g, pen, x + size * 0.24, y + size * 0.08, size * 0.52, size * 0.52, 180.0, 180.0);
+        let _ = GdipDeletePen(pen);
+    }
+    fill_round_rect(g, x + size * 0.14, y + size * 0.42, size * 0.72, size * 0.52, 2.0, color);
 }
 
 /// Top Bar crisp vector Speaker icon.

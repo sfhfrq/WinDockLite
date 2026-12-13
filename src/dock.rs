@@ -40,8 +40,9 @@ pub const DOCK_HEIGHT: i32 = 86;
 const TRAY_TOP: i32 = 24;
 const DOCK_MARGIN_BOTTOM: i32 = 4;
 const ICON_SLOT_W: i32 = 54;
-const ICON_BASE_SIZE: i32 = 42;
-const ICON_HOVER_SIZE: i32 = 50;
+const ICON_BASE_SIZE: i32 = 40;
+const ICON_NEIGHBOR_SIZE: i32 = 47;
+const ICON_HOVER_SIZE: i32 = 54;
 const TIMER_EDGE_ID: usize = 20;
 const TIMER_SYNC_ID: usize = 21;
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
@@ -150,7 +151,9 @@ pub fn create(
         let y = screen_h - DOCK_HEIGHT - DOCK_MARGIN_BOTTOM;
 
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE,
             w!("WinDockLiteDockClass"),
             w!("WinDockLite Dock"),
             WS_POPUP | WS_VISIBLE,
@@ -799,10 +802,26 @@ unsafe extern "system" fn dock_wnd_proc(
             if let Ok(s) = state().lock() {
                 for (idx, item) in s.items.iter().enumerate() {
                     let is_hover = s.hover_index == Some(idx);
-                    let icon_sz = if is_hover { ICON_HOVER_SIZE } else { ICON_BASE_SIZE };
+                    let is_neighbor = s
+                        .hover_index
+                        .map(|hi| hi.abs_diff(idx) == 1 && !matches!(item.kind, DockItemKind::Separator))
+                        .unwrap_or(false);
+                    let icon_sz = if is_hover {
+                        ICON_HOVER_SIZE
+                    } else if is_neighbor {
+                        ICON_NEIGHBOR_SIZE
+                    } else {
+                        ICON_BASE_SIZE
+                    };
                     let cx = (item.rect.left + item.rect.right) / 2;
                     let ix = cx - icon_sz / 2;
-                    let iy = if is_hover { TRAY_TOP + 2 } else { TRAY_TOP + 8 };
+                    let iy = if is_hover {
+                        TRAY_TOP - 4
+                    } else if is_neighbor {
+                        TRAY_TOP + 3
+                    } else {
+                        TRAY_TOP + 9
+                    };
 
                     match &item.kind {
                         DockItemKind::Finder => {

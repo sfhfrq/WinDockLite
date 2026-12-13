@@ -9,7 +9,6 @@ use windows::Win32::Graphics::GdiPlus::{
 
 struct IconCache {
     base_dir: PathBuf,
-    // Raw GpImage pointers owned for process lifetime (freed on exit).
     images: HashMap<String, usize>,
 }
 
@@ -42,103 +41,51 @@ fn cache() -> &'static Mutex<IconCache> {
     })
 }
 
-/// Maps a Windows app name or window title to a macOS icon key from `assets/icons/*.png`.
+/// Maps ONLY built-in system apps to macOS PNG icons.
+/// Third-party apps (Discord, Brave, Chrome, Antigravity, VS Code, Spotify, etc.)
+/// return `None` so they always keep their real native application icons!
 pub fn map_app_to_macos_icon(name_or_title: &str) -> Option<&'static str> {
     let lower = name_or_title.to_lowercase();
 
-    if lower.contains("finder") || lower.contains("explorer") {
+    if lower == "finder" || lower.starts_with("finder —") || lower == "file explorer" {
         return Some("finder");
     }
-    if lower.contains("launchpad") {
+    if lower == "launchpad" {
         return Some("launchpad");
     }
-    if lower.contains("terminal")
-        || lower.contains("powershell")
-        || lower.contains("command prompt")
-        || lower.contains("cmd.exe")
-        || lower.contains("git bash")
-        || lower.contains("wsl")
+    if lower == "terminal"
+        || lower == "windows terminal"
+        || lower == "windows powershell"
+        || lower == "powershell"
+        || lower == "command prompt"
     {
         return Some("terminal");
     }
-    if lower.contains("chrome")
-        || lower.contains("brave")
-        || lower.contains("edge")
-        || lower.contains("firefox")
-        || lower.contains("opera")
-        || lower.contains("safari")
-        || lower.contains("vivaldi")
-    {
-        return Some("safari");
-    }
-    if lower.contains("discord")
-        || lower.contains("whatsapp")
-        || lower.contains("telegram")
-        || lower.contains("slack")
-        || lower.contains("teams")
-        || lower.contains("messenger")
-        || lower.contains("messages")
-    {
-        return Some("messages");
-    }
-    if lower.contains("notepad")
-        || lower.contains("notes")
-        || lower.contains("obsidian")
-        || lower.contains("onenote")
-        || lower.contains("wordpad")
-    {
-        return Some("notes");
-    }
-    if lower.contains("settings")
-        || lower.contains("control panel")
-        || lower.contains("preferences")
-        || lower.contains("task manager")
+    if lower == "settings"
+        || lower == "system preferences"
+        || lower == "control panel"
     {
         return Some("preferences");
     }
-    if lower.contains("calculator") || lower.contains("calc") {
+    if lower == "notepad" || lower == "notes" {
+        return Some("notes");
+    }
+    if lower == "calculator" {
         return Some("calculator");
     }
-    if lower.contains("calendar") {
+    if lower == "calendar" {
         return Some("calendar");
     }
-    if lower.contains("spotify")
-        || lower.contains("music")
-        || lower.contains("vlc")
-        || lower.contains("media player")
-        || lower.contains("itunes")
-    {
-        return Some("music");
-    }
-    if lower.contains("photo")
-        || lower.contains("paint")
-        || lower.contains("snipping")
-        || lower.contains("gallery")
-    {
+    if lower == "photos" {
         return Some("photos");
     }
-    if lower.contains("mail") || lower.contains("outlook") || lower.contains("thunderbird") {
+    if lower == "mail" {
         return Some("mail");
     }
-    if lower.contains("word") || lower.contains("writer") || lower.contains("pages") {
-        return Some("pages");
-    }
-    if lower.contains("excel") || lower.contains("sheets") || lower.contains("numbers") {
-        return Some("numbers");
-    }
-    if lower.contains("store") {
+    if lower == "microsoft store" {
         return Some("appstore");
     }
-    if lower.contains("zoom") {
-        return Some("zoom");
-    }
-    if lower.contains("maps") {
-        return Some("maps");
-    }
-    if lower.contains("contacts") || lower.contains("people") {
-        return Some("contacts");
-    }
-    if lower.contains("trash") || lower.contains("recycle") || lower.contains("bin") {
+    if lower == "trash" || lower == "recycle bin" {
         return Some("bin");
     }
     None
@@ -170,8 +117,6 @@ fn get_or_load_image(key: &str) -> *mut GpImage {
     std::ptr::null_mut()
 }
 
-/// Draws a cached macOS PNG icon by key (`"finder"`, `"safari"`, `"messages"`, etc.).
-/// Returns `true` if the PNG icon was found and drawn.
 pub unsafe fn draw_named_icon(g: *mut GpGraphics, key: &str, x: i32, y: i32, size: i32) -> bool {
     let img = get_or_load_image(key);
     if img.is_null() {

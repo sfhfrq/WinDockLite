@@ -116,18 +116,23 @@ pub fn hide_native_taskbar_if_present() {
     }
 }
 
-/// Opens Windows 11 Settings (`ms-settings:`) — runs in `SystemSettings.exe` without `explorer.exe`.
+/// Opens Windows 11 Settings (`ms-settings:...`) reliably even when `explorer.exe`
+/// was stopped, and automatically keeps the native Windows taskbar hidden.
+pub fn open_windows_settings_page(uri: &str) {
+    let _ = Command::new("explorer.exe")
+        .arg(uri)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    std::thread::spawn(|| {
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            hide_native_taskbar_if_present();
+        }
+    });
+}
+
 pub fn open_windows_settings() {
-    unsafe {
-        windows::Win32::UI::Shell::ShellExecuteW(
-            None,
-            w!("open"),
-            w!("ms-settings:"),
-            None,
-            None,
-            SW_SHOW,
-        );
-    }
+    open_windows_settings_page("ms-settings:");
 }
 
 /// Opens a classic Control Panel `.cpl` applet directly via `rundll32.exe` WITHOUT starting `explorer.exe`.

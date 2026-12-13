@@ -1,26 +1,34 @@
 use std::fs;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows::core::{w, HSTRING};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
     DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, SelectObject, SetBkMode,
     SetTextColor, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HFONT,
     PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{
+    ShellExecuteExW, ShellExecuteW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, GetClientRect,
     GetCursorPos, IsZoomed, LoadCursorW, RegisterClassExW, SendMessageW, SetForegroundWindow,
     SetWindowPos, ShowWindow, TrackPopupMenu, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-    HTCAPTION, HWND_TOP, IDC_ARROW, MF_SEPARATOR, MF_STRING, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CHAR,
-    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    HTCAPTION, HWND_TOP, IDC_ARROW, MF_POPUP, MF_SEPARATOR, MF_STRING, SWP_SHOWWINDOW, SW_HIDE,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN,
+    WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WNDCLASSEXW, WS_POPUP,
     WS_THICKFRAME, WS_VISIBLE,
 };
@@ -29,6 +37,9 @@ use crate::dwm_glass;
 use crate::gdiplus_util;
 use crate::trash;
 
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CF_UNICODETEXT: u32 = 13;
+
 const TITLE_H: i32 = 34;
 const TOOLBAR_H: i32 = 34;
 const HEADER_H: i32 = TITLE_H + TOOLBAR_H;
@@ -36,13 +47,17 @@ const SIDEBAR_W: i32 = 178;
 const STATUS_H: i32 = 26;
 
 const CTX_OPEN: u32 = 1;
-const CTX_OPEN_TERM: u32 = 2;
-const CTX_NEW_FOLDER: u32 = 3;
-const CTX_COPY: u32 = 4;
-const CTX_CUT: u32 = 5;
-const CTX_PASTE: u32 = 6;
-const CTX_TRASH: u32 = 7;
-const CTX_DELETE_PERM: u32 = 8;
+const CTX_OPEN_WITH: u32 = 2;
+const CTX_OPEN_TERM: u32 = 3;
+const CTX_NEW_FOLDER: u32 = 4;
+const CTX_NEW_TXT: u32 = 5;
+const CTX_COPY: u32 = 6;
+const CTX_CUT: u32 = 7;
+const CTX_PASTE: u32 = 8;
+const CTX_COPY_PATH: u32 = 9;
+const CTX_TRASH: u32 = 10;
+const CTX_DELETE_PERM: u32 = 11;
+const CTX_PROPERTIES: u32 = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
@@ -475,6 +490,57 @@ fn perform_paste() {
     refresh_entries();
 }
 
+fn create_new_text_file() {
+    let dir = match state().lock() {
+        Ok(s) => s.current_dir.clone(),
+        Err(_) => return,
+    };
+    for i in 1..=99 {
+        let candidate = if i == 1 {
+            dir.join("New Text Document.txt")
+        } else {
+            dir.join(format!("New Text Document ({}).txt", i))
+        };
+        if !candidate.exists() {
+            let _ = fs::write(&candidate, "");
+            break;
+        }
+    }
+    refresh_entries();
+}
+
+unsafe fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide.len() * 2;
+    if OpenClipboard(hwnd).is_err() {
+        return;
+    }
+    let _ = EmptyClipboard();
+    if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) {
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if !ptr.is_null() {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+            let _ = GlobalUnlock(hmem);
+            let _ = SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0));
+        }
+    }
+    let _ = CloseClipboard();
+}
+
+unsafe fn show_file_properties(hwnd: HWND, path: &Path) {
+    let file_w = HSTRING::from(path.to_string_lossy().as_ref());
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_INVOKEIDLIST,
+        hwnd,
+        lpVerb: w!("properties"),
+        lpFile: PCWSTR::from_raw(file_w.as_ptr()),
+        nShow: SW_SHOW.0,
+        ..Default::default()
+    };
+    let _ = ShellExecuteExW(&mut sei);
+}
+
 unsafe fn show_context_menu(hwnd: HWND) {
     let (sel_item, has_clip) = match state().lock() {
         Ok(s) => (
@@ -485,23 +551,33 @@ unsafe fn show_context_menu(hwnd: HWND) {
     };
 
     let Ok(menu) = CreatePopupMenu() else { return };
-    if sel_item.is_some() {
+    if let Some(ref item) = sel_item {
         let _ = AppendMenuW(menu, MF_STRING, CTX_OPEN as usize, w!("Open"));
+        if !item.is_dir {
+            let _ = AppendMenuW(menu, MF_STRING, CTX_OPEN_WITH as usize, w!("Open with..."));
+        }
     }
-    let _ = AppendMenuW(menu, MF_STRING, CTX_NEW_FOLDER as usize, w!("New Folder"));
     let _ = AppendMenuW(menu, MF_STRING, CTX_OPEN_TERM as usize, w!("Open in Terminal"));
+    if let Ok(new_sub) = CreatePopupMenu() {
+        let _ = AppendMenuW(new_sub, MF_STRING, CTX_NEW_FOLDER as usize, w!("Folder"));
+        let _ = AppendMenuW(new_sub, MF_STRING, CTX_NEW_TXT as usize, w!("Text Document"));
+        let _ = AppendMenuW(menu, MF_POPUP, new_sub.0 as usize, w!("New"));
+    }
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     if sel_item.is_some() {
-        let _ = AppendMenuW(menu, MF_STRING, CTX_COPY as usize, w!("Copy"));
         let _ = AppendMenuW(menu, MF_STRING, CTX_CUT as usize, w!("Cut"));
+        let _ = AppendMenuW(menu, MF_STRING, CTX_COPY as usize, w!("Copy"));
+        let _ = AppendMenuW(menu, MF_STRING, CTX_COPY_PATH as usize, w!("Copy as path"));
     }
     if has_clip {
-        let _ = AppendMenuW(menu, MF_STRING, CTX_PASTE as usize, w!("Paste Here"));
+        let _ = AppendMenuW(menu, MF_STRING, CTX_PASTE as usize, w!("Paste"));
     }
     if sel_item.is_some() {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CTX_TRASH as usize, w!("Move to Trash"));
         let _ = AppendMenuW(menu, MF_STRING, CTX_DELETE_PERM as usize, w!("Delete Permanently"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, CTX_PROPERTIES as usize, w!("Properties"));
     }
 
     let mut pt = POINT::default();
@@ -524,7 +600,19 @@ unsafe fn show_context_menu(hwnd: HWND) {
                 open_entry(idx);
             }
         }
+        CTX_OPEN_WITH => {
+            if let Some(item) = sel_item {
+                let _ = Command::new("rundll32.exe")
+                    .args([
+                        "shell32.dll,OpenAs_RunDLL",
+                        &item.path.to_string_lossy(),
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn();
+            }
+        }
         CTX_NEW_FOLDER => create_new_folder(),
+        CTX_NEW_TXT => create_new_text_file(),
         CTX_OPEN_TERM => {
             if let Ok(s) = state().lock() {
                 let dir_w = HSTRING::from(s.current_dir.to_string_lossy().as_ref());
@@ -545,6 +633,11 @@ unsafe fn show_context_menu(hwnd: HWND) {
                 }
             }
         }
+        CTX_COPY_PATH => {
+            if let Some(item) = sel_item {
+                copy_text_to_clipboard(hwnd, &item.path.to_string_lossy());
+            }
+        }
         CTX_PASTE => perform_paste(),
         CTX_TRASH => {
             if let Some(item) = sel_item {
@@ -560,6 +653,11 @@ unsafe fn show_context_menu(hwnd: HWND) {
                     let _ = fs::remove_file(&item.path);
                 }
                 refresh_entries();
+            }
+        }
+        CTX_PROPERTIES => {
+            if let Some(item) = sel_item {
+                show_file_properties(hwnd, &item.path);
             }
         }
         _ => {}

@@ -68,6 +68,7 @@ enum TopAction {
     OpenWifiFlyout,
     OpenAudioFlyout,
     OpenBatteryFlyout,
+    OpenTrayAppsFlyout,
     TrayClick(TrayIconEntry),
     ExitShell,
 }
@@ -122,7 +123,7 @@ pub fn create(hinstance: HINSTANCE) -> windows::core::Result<HWND> {
         RegisterClassExW(&wc);
         let screen_w = GetSystemMetrics(SM_CXSCREEN);
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE,
             w!("WinDockLiteTopBarClass"),
             w!("WinDockLite TopBar"),
             WS_POPUP | WS_VISIBLE,
@@ -489,6 +490,7 @@ unsafe extern "system" fn topbar_wnd_proc(
                     TopAction::OpenWifiFlyout => flyouts::toggle(FlyoutKind::Wifi, anchor_x),
                     TopAction::OpenAudioFlyout => flyouts::toggle(FlyoutKind::Audio, anchor_x),
                     TopAction::OpenBatteryFlyout => flyouts::toggle(FlyoutKind::Battery, anchor_x),
+                    TopAction::OpenTrayAppsFlyout => flyouts::toggle(FlyoutKind::TrayApps, anchor_x),
                     TopAction::TrayClick(entry) => tray_host::notify_icon_click(&entry, false),
                     TopAction::ExitShell => PostQuitMessage(0),
                 }
@@ -645,6 +647,24 @@ unsafe extern "system" fn topbar_wnd_proc(
                     s.metrics.network != NetworkKind::Offline,
                 );
                 zones.push(HitZone { rect: net_rc, action: TopAction::OpenWifiFlyout });
+                rx -= 34;
+
+                // System Tray & Running Apps button (^ chevron, inspired by MacDock)
+                let tray_btn_rc = RECT { left: rx - 28, top: 3, right: rx, bottom: h - 3 };
+                gdiplus_util::fill_round_rect(
+                    g,
+                    tray_btn_rc.left as f32,
+                    tray_btn_rc.top as f32,
+                    28.0,
+                    (h - 6) as f32,
+                    5.0,
+                    0x1A00_0000,
+                );
+                draw_label(mem_dc, &tray_btn_rc, "^", DT_CENTER.0, dark_text);
+                zones.push(HitZone {
+                    rect: tray_btn_rc,
+                    action: TopAction::OpenTrayAppsFlyout,
+                });
                 rx -= 34;
 
                 let stat_txt = format!("CPU {}%  RAM {}%", s.metrics.cpu_percent, s.metrics.ram_percent);

@@ -1,19 +1,21 @@
+use std::fs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, PAINTSTRUCT,
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, GetClientRect,
     GetCursorPos, GetSystemMetrics, LoadCursorW, PostQuitMessage, RegisterClassExW, SetWindowPos,
-    TrackPopupMenu, CS_HREDRAW, CS_VREDRAW, HWND_BOTTOM, IDC_ARROW, MF_SEPARATOR, MF_STRING,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOW, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TPM_TOPALIGN, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_PAINT, WM_RBUTTONUP,
-    WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    TrackPopupMenu, CS_HREDRAW, CS_VREDRAW, HWND_BOTTOM, IDC_ARROW, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOW,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_PAINT,
+    WM_RBUTTONUP, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 
 use crate::finder;
@@ -22,14 +24,20 @@ use crate::launchpad;
 use crate::shell_mode;
 use crate::trash;
 
-const CMD_OPEN_FINDER: u32 = 1;
-const CMD_OPEN_LAUNCHPAD: u32 = 2;
-const CMD_OPEN_TERMINAL: u32 = 3;
-const CMD_OPEN_SETTINGS: u32 = 4;
-const CMD_OPEN_CP: u32 = 5;
-const CMD_EMPTY_TRASH: u32 = 6;
-const CMD_RESTORE_EXPLORER: u32 = 7;
-const CMD_EXIT_SHELL: u32 = 8;
+const CMD_REFRESH: u32 = 1;
+const CMD_OPEN_FINDER: u32 = 2;
+const CMD_OPEN_LAUNCHPAD: u32 = 3;
+const CMD_OPEN_TERMINAL: u32 = 4;
+const CMD_NEW_FOLDER: u32 = 5;
+const CMD_NEW_TXT: u32 = 6;
+const CMD_DISPLAY_SETTINGS: u32 = 7;
+const CMD_PERSONALIZE: u32 = 8;
+const CMD_OPEN_SETTINGS: u32 = 9;
+const CMD_OPEN_CP: u32 = 10;
+const CMD_TASKMGR: u32 = 11;
+const CMD_EMPTY_TRASH: u32 = 12;
+const CMD_RESTORE_EXPLORER: u32 = 13;
+const CMD_EXIT_SHELL: u32 = 14;
 
 static WALLPAPER_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
@@ -79,6 +87,38 @@ pub fn create_desktop_canvas(hinstance: HINSTANCE) -> windows::core::Result<HWND
     }
 }
 
+fn desktop_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(|h| PathBuf::from(h).join("Desktop"))
+        .unwrap_or_else(|| PathBuf::from("C:\\"))
+}
+
+fn create_desktop_item(is_dir: bool) {
+    let dir = desktop_dir();
+    for i in 1..=99 {
+        let name = if is_dir {
+            if i == 1 {
+                String::from("New folder")
+            } else {
+                format!("New folder ({})", i)
+            }
+        } else if i == 1 {
+            String::from("New Text Document.txt")
+        } else {
+            format!("New Text Document ({}).txt", i)
+        };
+        let p = dir.join(name);
+        if !p.exists() {
+            if is_dir {
+                let _ = fs::create_dir(&p);
+            } else {
+                let _ = fs::write(&p, "");
+            }
+            break;
+        }
+    }
+}
+
 unsafe extern "system" fn desktop_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -112,7 +152,6 @@ unsafe extern "system" fn desktop_wnd_proc(
             }
 
             if !drew_wallpaper {
-                // Fallback macOS Sierra-inspired sunset sky gradient
                 let bands = 32;
                 for i in 0..bands {
                     let top = (h * i) / bands;
@@ -138,17 +177,22 @@ unsafe extern "system" fn desktop_wnd_proc(
         }
         WM_RBUTTONUP => {
             if let Ok(menu) = CreatePopupMenu() {
-                let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_FINDER as usize, w!("Open Finder"));
-                let _ = AppendMenuW(
-                    menu,
-                    MF_STRING,
-                    CMD_OPEN_LAUNCHPAD as usize,
-                    w!("Open Launchpad (All Apps)"),
-                );
-                let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_TERMINAL as usize, w!("Open Terminal"));
+                let _ = AppendMenuW(menu, MF_STRING, CMD_REFRESH as usize, w!("Refresh"));
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                if let Ok(new_sub) = CreatePopupMenu() {
+                    let _ = AppendMenuW(new_sub, MF_STRING, CMD_NEW_FOLDER as usize, w!("Folder"));
+                    let _ = AppendMenuW(new_sub, MF_STRING, CMD_NEW_TXT as usize, w!("Text Document"));
+                    let _ = AppendMenuW(menu, MF_POPUP, new_sub.0 as usize, w!("New"));
+                }
+                let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_FINDER as usize, w!("Open Finder"));
+                let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_LAUNCHPAD as usize, w!("Open Launchpad"));
+                let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_TERMINAL as usize, w!("Open in Terminal"));
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                let _ = AppendMenuW(menu, MF_STRING, CMD_DISPLAY_SETTINGS as usize, w!("Display settings"));
+                let _ = AppendMenuW(menu, MF_STRING, CMD_PERSONALIZE as usize, w!("Personalize"));
                 let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS as usize, w!("Windows Settings"));
                 let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CP as usize, w!("Control Panel"));
+                let _ = AppendMenuW(menu, MF_STRING, CMD_TASKMGR as usize, w!("Task Manager"));
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
                 let _ = AppendMenuW(menu, MF_STRING, CMD_EMPTY_TRASH as usize, w!("Empty Trash"));
                 let _ = AppendMenuW(
@@ -157,7 +201,6 @@ unsafe extern "system" fn desktop_wnd_proc(
                     CMD_RESTORE_EXPLORER as usize,
                     w!("Start Windows Explorer"),
                 );
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
                 let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT_SHELL as usize, w!("Exit WinDockLite"));
 
                 let mut pt = POINT::default();
@@ -175,13 +218,33 @@ unsafe extern "system" fn desktop_wnd_proc(
                 let _ = DestroyMenu(menu);
 
                 match cmd {
+                    CMD_REFRESH => {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    CMD_NEW_FOLDER => {
+                        create_desktop_item(true);
+                        finder::open_directory(desktop_dir());
+                    }
+                    CMD_NEW_TXT => {
+                        create_desktop_item(false);
+                        finder::open_directory(desktop_dir());
+                    }
                     CMD_OPEN_FINDER => finder::open_or_focus(),
                     CMD_OPEN_LAUNCHPAD => launchpad::toggle(),
                     CMD_OPEN_TERMINAL => {
                         ShellExecuteW(None, w!("open"), w!("wt.exe"), None, None, SW_SHOW);
                     }
+                    CMD_DISPLAY_SETTINGS => {
+                        shell_mode::open_windows_settings_page("ms-settings:display");
+                    }
+                    CMD_PERSONALIZE => {
+                        shell_mode::open_windows_settings_page("ms-settings:personalization");
+                    }
                     CMD_OPEN_SETTINGS => shell_mode::open_windows_settings(),
                     CMD_OPEN_CP => shell_mode::open_control_panel_full(),
+                    CMD_TASKMGR => {
+                        ShellExecuteW(None, w!("open"), w!("taskmgr.exe"), None, None, SW_SHOW);
+                    }
                     CMD_EMPTY_TRASH => {
                         let _ = trash::empty_trash(Some(hwnd));
                     }
