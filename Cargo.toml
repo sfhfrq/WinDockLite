@@ -1,0 +1,41 @@
+[package]
+name = "WinDockLite"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-lightweight macOS-inspired glass desktop shell (Top Bar, Control Center, Dock, Trash, and Finder) for Windows written in pure Rust + Win32 API."
+license = "MIT"
+repository = "https://github.com/sfhfrq/WinDockLite"
+keywords = ["windows", "dock", "macos", "shell", "win32", "rust"]
+
+[[bin]]
+name = "WinDockLite"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Power",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
