@@ -1,39 +1,20 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use windows::core::{s, w};
-use windows::Win32::Foundation::{BOOL, HWND};
+use windows::Win32::Foundation::{BOOL, COLORREF, HWND};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
 };
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA,
+    WS_EX_LAYERED,
+};
 
-#[repr(C)]
-struct AccentPolicy {
-    accent_state: u32,
-    accent_flags: u32,
-    gradient_color: u32, // AABBGGRR
-    animation_id: u32,
-}
-
-#[repr(C)]
-struct WindowCompositionAttribData {
-    attrib: u32,
-    pv_data: *mut c_void,
-    cb_data: usize,
-}
-
-const WCA_ACCENT_POLICY: u32 = 19;
-const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
-const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
-
-type SetWindowCompositionAttributeFn =
-    unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
-
-/// Applies native Windows DWM glass (Acrylic blur + dark mode + optional rounded corners).
-/// Delegates compositing directly to `dwm.exe` with zero continuous GPU render loop overhead.
-pub fn apply_glass(hwnd: HWND, rounded_corners: bool, tint_aabbggrr: u32) {
+/// Applies a crisp, 100%-visible macOS-style translucent dark glass appearance using
+/// native Windows DWM dark mode + rounded corners + Win32 layered alpha transparency.
+/// Avoids the GDI alpha=0 invisibility bug of raw Acrylic while keeping GPU/RAM overhead near zero.
+pub fn apply_glass(hwnd: HWND, rounded_corners: bool, alpha: u8) {
     unsafe {
         let dark_mode: BOOL = BOOL(1);
         let _ = DwmSetWindowAttribute(
@@ -53,36 +34,8 @@ pub fn apply_glass(hwnd: HWND, rounded_corners: bool, tint_aabbggrr: u32) {
             );
         }
 
-        if let Ok(user32) = GetModuleHandleW(w!("user32.dll")) {
-            if let Some(proc) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) {
-                let set_wca: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
-                let mut policy = AccentPolicy {
-                    accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
-                    accent_flags: 2,
-                    gradient_color: tint_aabbggrr,
-                    animation_id: 0,
-                };
-                let mut data = WindowCompositionAttribData {
-                    attrib: WCA_ACCENT_POLICY,
-                    pv_data: &mut policy as *mut _ as *mut c_void,
-                    cb_data: size_of::<AccentPolicy>(),
-                };
-                if !set_wca(hwnd, &mut data).as_bool() {
-                    // Fallback to standard DWM blur if Acrylic isn't supported.
-                    let mut fallback_policy = AccentPolicy {
-                        accent_state: ACCENT_ENABLE_BLURBEHIND,
-                        accent_flags: 2,
-                        gradient_color: tint_aabbggrr,
-                        animation_id: 0,
-                    };
-                    let mut fallback_data = WindowCompositionAttribData {
-                        attrib: WCA_ACCENT_POLICY,
-                        pv_data: &mut fallback_policy as *mut _ as *mut c_void,
-                        cb_data: size_of::<AccentPolicy>(),
-                    };
-                    let _ = set_wca(hwnd, &mut fallback_data);
-                }
-            }
-        }
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_LAYERED.0 as i32);
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
     }
 }

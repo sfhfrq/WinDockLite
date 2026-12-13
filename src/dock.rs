@@ -14,13 +14,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DrawIconEx,
     EnumWindows, GetClassLongPtrW, GetClientRect, GetCursorPos, GetForegroundWindow,
     GetSystemMetrics, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, IsIconic,
-    IsWindowVisible, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SendMessageTimeoutW,
-    SetForegroundWindow, SetTimer, ShowWindow, TrackPopupMenu, CS_HREDRAW, CS_VREDRAW, DI_NORMAL,
-    GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, HICON, ICON_BIG, ICON_SMALL, IDC_ARROW, MF_STRING,
-    SMTO_ABORTIFHUNG, SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TPM_TOPALIGN, WM_CLOSE, WM_CREATE, WM_ERASEBKGND, WM_GETICON, WM_LBUTTONDOWN,
-    WM_PAINT, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WS_VISIBLE,
+    IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW, SendMessageTimeoutW,
+    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, CS_HREDRAW,
+    CS_VREDRAW, DI_NORMAL, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, HICON, HWND_TOPMOST, ICON_BIG,
+    ICON_SMALL, IDC_ARROW, MF_STRING, SMTO_ABORTIFHUNG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN,
+    WM_CLOSE, WM_CREATE, WM_ERASEBKGND, WM_GETICON, WM_LBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN,
+    WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::dwm_glass;
@@ -119,7 +119,7 @@ pub fn create(
             None,
         )?;
 
-        dwm_glass::apply_glass(hwnd, true, 0xCC26_2220);
+        dwm_glass::apply_glass(hwnd, true, 232);
 
         if let Ok(mut s) = state().lock() {
             s.self_hwnd = Some(hwnd);
@@ -285,7 +285,15 @@ fn rebuild_items(dock_hwnd: HWND) {
         let clamped_w = total_w.min(screen_w - 24);
         let x = (screen_w - clamped_w) / 2;
         let y = screen_h - DOCK_HEIGHT - DOCK_MARGIN_BOTTOM;
-        let _ = MoveWindow(dock_hwnd, x, y, clamped_w, DOCK_HEIGHT, true);
+        let _ = SetWindowPos(
+            dock_hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            clamped_w,
+            DOCK_HEIGHT,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
     }
 
     for (i, item) in items.iter_mut().enumerate() {

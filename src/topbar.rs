@@ -102,8 +102,8 @@ pub fn create(hinstance: HINSTANCE) -> windows::core::Result<HWND> {
             hinstance,
             None,
         )?;
-        // Native DWM Acrylic glass with subtle dark macOS tint (zero GPU render loop).
-        dwm_glass::apply_glass(hwnd, false, 0xCC1E_1C1A);
+        // Native DWM dark mode + crisp translucent glass alpha (zero GPU render loop).
+        dwm_glass::apply_glass(hwnd, false, 232);
         Ok(hwnd)
     }
 }

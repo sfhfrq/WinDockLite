@@ -148,7 +148,7 @@ pub fn open_or_focus() {
             hinstance,
             None,
         ) {
-            dwm_glass::apply_glass(hwnd, true, 0xE620_1E1C);
+            dwm_glass::apply_glass(hwnd, true, 245);
             if let Ok(mut s) = state().lock() {
                 s.hwnd = Some(hwnd);
             }

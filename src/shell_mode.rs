@@ -27,8 +27,9 @@ impl ShellGuard {
         };
 
         if replace_explorer {
-            if stop_explorer_process() {
-                guard.stopped_explorer = true;
+            let _ = stop_explorer_process();
+            guard.stopped_explorer = !is_explorer_shell_running();
+            if guard.stopped_explorer {
                 return guard;
             }
         }
