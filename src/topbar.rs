@@ -12,16 +12,19 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, GetClientRect,
-    GetForegroundWindow, GetSystemMetrics, GetWindowTextW, LoadCursorW, PostQuitMessage,
-    RegisterClassExW, SetTimer, TrackPopupMenu, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MF_SEPARATOR,
-    MF_STRING, SM_CXSCREEN, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CREATE,
-    WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowTextW,
+    IsIconic, IsWindowVisible, LoadCursorW, PostQuitMessage, RegisterClassExW, SetTimer,
+    SetWindowPos, ShowWindow, TrackPopupMenu, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_TOPMOST,
+    IDC_ARROW, MF_SEPARATOR, MF_STRING, SM_CXSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CREATE, WM_ERASEBKGND, WM_LBUTTONDOWN,
+    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
-use crate::audio::{adjust_volume, read_audio_state, toggle_mute, AudioState};
+use crate::audio::{adjust_volume, read_audio_state, AudioState};
 use crate::dwm_glass;
 use crate::finder;
+use crate::flyouts::{self, FlyoutKind};
 use crate::gdiplus_util;
 use crate::launchpad;
 use crate::shell_mode;
@@ -30,7 +33,8 @@ use crate::trash;
 use crate::tray_host::{self, TrayIconEntry};
 
 pub const TOPBAR_HEIGHT: i32 = 26;
-const TIMER_REFRESH_ID: usize = 1;
+const TIMER_EDGE_ID: usize = 10;
+const TIMER_METRICS_ID: usize = 11;
 
 const MENU_FINDER: u32 = 1;
 const MENU_LAUNCHPAD: u32 = 2;
@@ -54,8 +58,9 @@ enum TopAction {
     OpenFinder,
     GoMenu,
     OpenLaunchpad,
-    OpenNetwork,
-    ToggleMute,
+    OpenWifiFlyout,
+    OpenAudioFlyout,
+    OpenBatteryFlyout,
     TrayClick(TrayIconEntry),
     ExitShell,
 }
@@ -72,6 +77,9 @@ struct TopBarState {
     active_app: String,
     tray_icons: Vec<TrayIconEntry>,
     hit_zones: Vec<HitZone>,
+    visible: bool,
+    menu_open: bool,
+    last_render_key: String,
 }
 
 static STATE: OnceLock<Mutex<TopBarState>> = OnceLock::new();
@@ -85,6 +93,9 @@ fn state() -> &'static Mutex<TopBarState> {
             active_app: String::from("Finder"),
             tray_icons: Vec::new(),
             hit_zones: Vec::new(),
+            visible: true,
+            menu_open: false,
+            last_render_key: String::new(),
         })
     })
 }
@@ -117,13 +128,83 @@ pub fn create(hinstance: HINSTANCE) -> windows::core::Result<HWND> {
             hinstance,
             None,
         )?;
-        // Classic macOS frosted light top bar translucency.
         dwm_glass::apply_glass(hwnd, false, 232);
         Ok(hwnd)
     }
 }
 
-fn update_snapshot(self_hwnd: HWND) {
+/// Returns true if a regular user application window is currently focused (so TopBar auto-hides).
+fn is_normal_app_focused(self_hwnd: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || fg == self_hwnd {
+            return false;
+        }
+        if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+            return false;
+        }
+        let ex = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
+        if (ex & WS_EX_TOOLWINDOW.0) != 0 {
+            return false;
+        }
+        let mut buf = [0u16; 64];
+        let len = GetWindowTextW(fg, &mut buf);
+        if len <= 0 {
+            return false;
+        }
+        let title = String::from_utf16_lossy(&buf[..len as usize]);
+        !(title == "Program Manager" || title.starts_with("WinDockLite"))
+    }
+}
+
+fn update_autohide(hwnd: HWND) {
+    let mut pt = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut pt) };
+
+    let keep_shown = launchpad::is_open()
+        || flyouts::is_open()
+        || state().lock().map(|s| s.menu_open).unwrap_or(false)
+        || !is_normal_app_focused(hwnd);
+
+    let currently_vis = state().lock().map(|s| s.visible).unwrap_or(true);
+    let should_show = if keep_shown {
+        true
+    } else if currently_vis {
+        pt.y <= TOPBAR_HEIGHT + 8
+    } else {
+        pt.y <= 2
+    };
+
+    if should_show != currently_vis {
+        if let Ok(mut s) = state().lock() {
+            s.visible = should_show;
+        }
+        unsafe {
+            if should_show {
+                let screen_w = GetSystemMetrics(SM_CXSCREEN);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    screen_w,
+                    TOPBAR_HEIGHT,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                let _ = InvalidateRect(hwnd, None, false);
+            } else {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+
+fn update_snapshot_if_changed(self_hwnd: HWND) {
+    let visible = state().lock().map(|s| s.visible).unwrap_or(true);
+    if !visible {
+        return;
+    }
+
     let active_app = unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() || fg == self_hwnd {
@@ -145,11 +226,34 @@ fn update_snapshot(self_hwnd: HWND) {
     };
 
     let tray_icons = tray_host::list_tray_icons();
+    let mut need_repaint = false;
     if let Ok(mut s) = state().lock() {
         s.metrics = s.collector.collect();
         s.audio = read_audio_state();
         s.active_app = active_app;
         s.tray_icons = tray_icons;
+
+        let key = format!(
+            "{}|{}|{}|{:?}|{}|{:?}|{}|{}|{}",
+            s.active_app,
+            s.metrics.cpu_percent,
+            s.metrics.ram_percent,
+            s.metrics.battery_percent,
+            s.metrics.battery_charging,
+            s.metrics.network,
+            s.metrics.time_str,
+            s.audio.volume_percent,
+            s.audio.muted
+        );
+        if key != s.last_render_key {
+            s.last_render_key = key;
+            need_repaint = true;
+        }
+    }
+    if need_repaint {
+        unsafe {
+            let _ = InvalidateRect(self_hwnd, None, false);
+        }
     }
 }
 
@@ -173,6 +277,9 @@ unsafe fn draw_label(
 }
 
 unsafe fn show_system_menu(hwnd: HWND) {
+    if let Ok(mut s) = state().lock() {
+        s.menu_open = true;
+    }
     let Ok(menu) = CreatePopupMenu() else { return };
     let explorer_running = shell_mode::is_explorer_shell_running();
     let toggle_label = if explorer_running {
@@ -185,7 +292,7 @@ unsafe fn show_system_menu(hwnd: HWND) {
     let _ = AppendMenuW(menu, MF_STRING, MENU_LAUNCHPAD as usize, w!("Launchpad (All Apps)"));
     let _ = AppendMenuW(menu, MF_STRING, MENU_TERMINAL as usize, w!("Open Terminal"));
     let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS as usize, w!("System Preferences..."));
-    let _ = AppendMenuW(menu, MF_STRING, MENU_TASKMGR as usize, w!("Activity / Task Manager"));
+    let _ = AppendMenuW(menu, MF_STRING, MENU_TASKMGR as usize, w!("Task Manager"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, MF_STRING, MENU_EMPTY_TRASH as usize, w!("Empty Trash"));
     let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_EXPLORER as usize, toggle_label);
@@ -203,6 +310,9 @@ unsafe fn show_system_menu(hwnd: HWND) {
     )
     .0 as u32;
     let _ = DestroyMenu(menu);
+    if let Ok(mut s) = state().lock() {
+        s.menu_open = false;
+    }
 
     match cmd {
         MENU_FINDER => finder::open_or_focus(),
@@ -232,14 +342,17 @@ unsafe fn show_system_menu(hwnd: HWND) {
 }
 
 unsafe fn show_go_menu(hwnd: HWND, x: i32) {
+    if let Ok(mut s) = state().lock() {
+        s.menu_open = true;
+    }
     let Ok(menu) = CreatePopupMenu() else { return };
     let _ = AppendMenuW(menu, MF_STRING, GO_HOME as usize, w!("Home"));
     let _ = AppendMenuW(menu, MF_STRING, GO_DESKTOP as usize, w!("Desktop"));
     let _ = AppendMenuW(menu, MF_STRING, GO_DOCUMENTS as usize, w!("Documents"));
     let _ = AppendMenuW(menu, MF_STRING, GO_DOWNLOADS as usize, w!("Downloads"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-    let _ = AppendMenuW(menu, MF_STRING, GO_DRIVE_C as usize, w!("Drive C:"));
-    let _ = AppendMenuW(menu, MF_STRING, GO_DRIVE_D as usize, w!("Drive D:"));
+    let _ = AppendMenuW(menu, MF_STRING, GO_DRIVE_C as usize, w!("Local Disk (C:)"));
+    let _ = AppendMenuW(menu, MF_STRING, GO_DRIVE_D as usize, w!("Local Disk (D:)"));
 
     let cmd = TrackPopupMenu(
         menu,
@@ -252,6 +365,9 @@ unsafe fn show_go_menu(hwnd: HWND, x: i32) {
     )
     .0 as u32;
     let _ = DestroyMenu(menu);
+    if let Ok(mut s) = state().lock() {
+        s.menu_open = false;
+    }
 
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
     match cmd {
@@ -307,14 +423,16 @@ unsafe extern "system" fn topbar_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_CREATE => {
-            update_snapshot(hwnd);
-            SetTimer(hwnd, TIMER_REFRESH_ID, 1000, None);
+            update_snapshot_if_changed(hwnd);
+            SetTimer(hwnd, TIMER_EDGE_ID, 120, None);
+            SetTimer(hwnd, TIMER_METRICS_ID, 2000, None);
             LRESULT(0)
         }
         WM_TIMER => {
-            if wparam.0 == TIMER_REFRESH_ID {
-                update_snapshot(hwnd);
-                let _ = InvalidateRect(hwnd, None, false);
+            if wparam.0 == TIMER_EDGE_ID {
+                update_autohide(hwnd);
+            } else if wparam.0 == TIMER_METRICS_ID {
+                update_snapshot_if_changed(hwnd);
             }
             LRESULT(0)
         }
@@ -331,28 +449,18 @@ unsafe extern "system" fn topbar_wnd_proc(
         }
         WM_LBUTTONDOWN => {
             if let Some((action, rect)) = find_hit(lparam) {
+                let anchor_x = (rect.left + rect.right) / 2;
                 match action {
                     TopAction::SystemMenu => show_system_menu(hwnd),
                     TopAction::OpenFinder => finder::open_or_focus(),
                     TopAction::GoMenu => show_go_menu(hwnd, rect.left),
-                    TopAction::OpenLaunchpad => launchpad::toggle(),
-                    TopAction::OpenNetwork => {
-                        ShellExecuteW(
-                            None,
-                            w!("open"),
-                            w!("ms-settings:network-wifi"),
-                            None,
-                            None,
-                            SW_SHOW,
-                        );
+                    TopAction::OpenLaunchpad => {
+                        flyouts::hide();
+                        launchpad::toggle();
                     }
-                    TopAction::ToggleMute => {
-                        let updated = toggle_mute();
-                        if let Ok(mut s) = state().lock() {
-                            s.audio = updated;
-                        }
-                        let _ = InvalidateRect(hwnd, None, false);
-                    }
+                    TopAction::OpenWifiFlyout => flyouts::toggle(FlyoutKind::Wifi, anchor_x),
+                    TopAction::OpenAudioFlyout => flyouts::toggle(FlyoutKind::Audio, anchor_x),
+                    TopAction::OpenBatteryFlyout => flyouts::toggle(FlyoutKind::Battery, anchor_x),
                     TopAction::TrayClick(entry) => tray_host::notify_icon_click(&entry, false),
                     TopAction::ExitShell => PostQuitMessage(0),
                 }
@@ -377,7 +485,6 @@ unsafe extern "system" fn topbar_wnd_proc(
             let mem_bmp = CreateCompatibleBitmap(hdc, w, h);
             let old_bmp = SelectObject(mem_dc, mem_bmp);
 
-            // Classic macOS frosted light menu bar (#EEF0F5) with subtle bottom hairline
             let bg_brush = CreateSolidBrush(COLORREF(0x00F5_F0EE));
             FillRect(mem_dc, &rc, bg_brush);
             let _ = DeleteObject(bg_brush);
@@ -403,7 +510,6 @@ unsafe extern "system" fn topbar_wnd_proc(
             let dark_text = 0x001E_1A18;
 
             if let Ok(s) = state().lock() {
-                // Left side: System emblem + Active App (bold) + macOS-style menu items
                 let sys_rc = RECT { left: 8, top: 0, right: 34, bottom: h };
                 gdiplus_util::fill_circle(g, 20.0, (h as f32) * 0.50, 6.0, 0xFF1E_1E24);
                 gdiplus_util::fill_circle(g, 24.0, (h as f32) * 0.42, 2.4, 0xFFEE_F0F5);
@@ -431,7 +537,6 @@ unsafe extern "system" fn topbar_wnd_proc(
                 draw_label(mem_dc, &sys_menu_rc, "System", DT_CENTER.0, dark_text);
                 zones.push(HitZone { rect: sys_menu_rc, action: TopAction::SystemMenu });
 
-                // Right side (macOS style): [Exit] | Search | Clock | Battery | Audio | Wi-Fi | CPU/RAM | 3rd-party Tray
                 let mut rx = w - 8;
 
                 let exit_rc = RECT { left: rx - 40, top: 3, right: rx, bottom: h - 3 };
@@ -448,7 +553,6 @@ unsafe extern "system" fn topbar_wnd_proc(
                 zones.push(HitZone { rect: exit_rc, action: TopAction::ExitShell });
                 rx -= 48;
 
-                // Spotlight / Launchpad Search icon
                 let search_rc = RECT { left: rx - 24, top: 0, right: rx, bottom: h };
                 gdiplus_util::draw_search_icon(
                     g,
@@ -460,12 +564,11 @@ unsafe extern "system" fn topbar_wnd_proc(
                 zones.push(HitZone { rect: search_rc, action: TopAction::OpenLaunchpad });
                 rx -= 30;
 
-                // Clock
                 let clock_rc = RECT { left: rx - 118, top: 0, right: rx, bottom: h };
                 draw_label(mem_dc, &clock_rc, &s.metrics.time_str, DT_CENTER.0, dark_text);
                 rx -= 124;
 
-                // Battery icon + %
+                // Interactive Battery icon + % -> opens Battery & Power Plan flyout
                 if let Some(bat) = s.metrics.battery_percent {
                     let bat_rc = RECT { left: rx - 64, top: 0, right: rx, bottom: h };
                     gdiplus_util::draw_battery_icon(
@@ -479,10 +582,11 @@ unsafe extern "system" fn topbar_wnd_proc(
                     );
                     let pct_rc = RECT { left: bat_rc.left + 28, top: 0, right: bat_rc.right, bottom: h };
                     draw_label(mem_dc, &pct_rc, &format!("{}%", bat), DT_LEFT.0, dark_text);
+                    zones.push(HitZone { rect: bat_rc, action: TopAction::OpenBatteryFlyout });
                     rx -= 70;
                 }
 
-                // Speaker / Audio icon + volume %
+                // Interactive Audio speaker + % -> opens draggable Volume Slider flyout
                 let vol_rc = RECT { left: rx - 56, top: 0, right: rx, bottom: h };
                 gdiplus_util::draw_speaker_icon(
                     g,
@@ -500,28 +604,26 @@ unsafe extern "system" fn topbar_wnd_proc(
                     format!("{}%", s.audio.volume_percent)
                 };
                 draw_label(mem_dc, &vol_lbl_rc, &vol_txt, DT_LEFT.0, dark_text);
-                zones.push(HitZone { rect: vol_rc, action: TopAction::ToggleMute });
+                zones.push(HitZone { rect: vol_rc, action: TopAction::OpenAudioFlyout });
                 rx -= 62;
 
-                // Wi-Fi / Network icon
-                let net_rc = RECT { left: rx - 26, top: 0, right: rx, bottom: h };
+                // Interactive Wi-Fi icon -> opens Wi-Fi & Network flyout
+                let net_rc = RECT { left: rx - 28, top: 0, right: rx, bottom: h };
                 gdiplus_util::draw_wifi_icon(
                     g,
-                    (net_rc.left + 5) as f32,
+                    (net_rc.left + 6) as f32,
                     6.0,
                     15.0,
                     s.metrics.network != NetworkKind::Offline,
                 );
-                zones.push(HitZone { rect: net_rc, action: TopAction::OpenNetwork });
+                zones.push(HitZone { rect: net_rc, action: TopAction::OpenWifiFlyout });
                 rx -= 34;
 
-                // Compact live CPU / RAM telemetry
                 let stat_txt = format!("CPU {}%  RAM {}%", s.metrics.cpu_percent, s.metrics.ram_percent);
                 let stat_rc = RECT { left: rx - 122, top: 0, right: rx, bottom: h };
                 draw_label(mem_dc, &stat_rc, &stat_txt, DT_CENTER.0, 0x0058_5450);
                 rx -= 128;
 
-                // 3rd-party Tray badges (when explorer.exe is disabled)
                 for entry in s.tray_icons.iter().take(5) {
                     let short: String = entry.tooltip.chars().take(6).collect();
                     let tray_rc = RECT { left: rx - 54, top: 3, right: rx, bottom: h - 3 };

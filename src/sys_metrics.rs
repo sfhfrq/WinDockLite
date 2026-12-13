@@ -47,7 +47,7 @@ impl MetricsCollector {
     pub fn collect(&mut self) -> SystemMetrics {
         let cpu_percent = self.sample_cpu();
         let ram_percent = sample_memory_percent();
-        let (battery_percent, battery_charging) = sample_battery();
+        let (battery_percent, battery_charging, _) = sample_battery();
         let network = sample_network();
         let time_str = sample_local_time();
 
@@ -117,10 +117,10 @@ fn sample_memory_percent() -> u32 {
     mem.dwMemoryLoad
 }
 
-fn sample_battery() -> (Option<u8>, bool) {
+pub fn sample_battery() -> (Option<u8>, bool, Option<u32>) {
     let mut status = SYSTEM_POWER_STATUS::default();
     if unsafe { GetSystemPowerStatus(&mut status) }.is_err() {
-        return (None, false);
+        return (None, false, None);
     }
 
     let percent = if status.BatteryLifePercent <= 100 {
@@ -129,12 +129,17 @@ fn sample_battery() -> (Option<u8>, bool) {
         None
     };
     let charging = status.ACLineStatus == 1;
-    (percent, charging)
+    let mins = if status.BatteryLifeTime != u32::MAX && status.BatteryLifeTime > 0 {
+        Some(status.BatteryLifeTime / 60)
+    } else {
+        None
+    };
+    (percent, charging, mins)
 }
 
 /// Inspects active IP network interfaces directly via `GetIfTable` without
 /// starting or modifying any Windows Services.
-fn sample_network() -> NetworkKind {
+pub fn sample_network() -> NetworkKind {
     let mut size: u32 = 0;
     unsafe {
         let _ = GetIfTable(None, &mut size, false);

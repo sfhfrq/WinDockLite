@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
@@ -11,9 +12,7 @@ use windows::Win32::Graphics::Gdi::{
     SetTextColor, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, HFONT, PAINTSTRUCT,
     SRCCOPY, TRANSPARENT,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DrawIconEx,
@@ -23,27 +22,28 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, CS_HREDRAW,
     CS_VREDRAW, DI_NORMAL, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, HICON, HWND_TOPMOST, ICON_BIG,
     ICON_SMALL, IDC_ARROW, MF_STRING, SMTO_ABORTIFHUNG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN,
-    WM_CLOSE, WM_CREATE, WM_ERASEBKGND, WM_GETICON, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
-    WM_RBUTTONDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    SWP_SHOWWINDOW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD,
+    TPM_TOPALIGN, WM_CLOSE, WM_CREATE, WM_ERASEBKGND, WM_GETICON, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_PAINT, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_VISIBLE,
 };
-
-const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 use crate::dwm_glass;
 use crate::finder;
 use crate::gdiplus_util;
+use crate::icon_pack;
 use crate::launchpad;
 use crate::trash::{self, TrashInfo};
 
-/// Total dock window height (includes 22px headroom above frosted tray for hover tooltip + bounce).
 pub const DOCK_HEIGHT: i32 = 86;
 const TRAY_TOP: i32 = 24;
 const DOCK_MARGIN_BOTTOM: i32 = 4;
 const ICON_SLOT_W: i32 = 54;
 const ICON_BASE_SIZE: i32 = 42;
 const ICON_HOVER_SIZE: i32 = 50;
-const TIMER_DOCK_ID: usize = 2;
+const TIMER_EDGE_ID: usize = 20;
+const TIMER_SYNC_ID: usize = 21;
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 const CMD_CLOSE_WIN: u32 = 1;
 const CMD_EMPTY_TRASH: u32 = 2;
@@ -57,6 +57,7 @@ enum DockItemKind {
         hwnd: HWND,
         is_fg: bool,
         icon: HICON,
+        macos_key: Option<&'static str>,
     },
     Separator,
     Downloads,
@@ -74,9 +75,17 @@ struct DockState {
     self_hwnd: Option<HWND>,
     topbar_hwnd: Option<HWND>,
     desktop_hwnd: Option<HWND>,
+    /// Stable insertion-ordered window list so icons NEVER jump around on Alt+Tab.
+    tracked_order: Vec<isize>,
     items: Vec<DockItem>,
     hover_index: Option<usize>,
     tracking_mouse: bool,
+    visible: bool,
+    menu_open: bool,
+    last_width: i32,
+    last_signature: String,
+    trash_tick: u32,
+    cached_trash: TrashInfo,
 }
 
 unsafe impl Send for DockState {}
@@ -89,9 +98,16 @@ fn state() -> &'static Mutex<DockState> {
             self_hwnd: None,
             topbar_hwnd: None,
             desktop_hwnd: None,
+            tracked_order: Vec::new(),
             items: Vec::new(),
             hover_index: None,
             tracking_mouse: false,
+            visible: true,
+            menu_open: false,
+            last_width: 0,
+            last_signature: String::new(),
+            trash_tick: 0,
+            cached_trash: TrashInfo::default(),
         })
     })
 }
@@ -139,8 +155,7 @@ pub fn create(
             None,
         )?;
 
-        // Floating frosted glass: pixels painted with RGB(1,0,1) are 100% transparent.
-        dwm_glass::apply_floating_glass(hwnd, COLORREF(0x0001_0001), 232);
+        dwm_glass::apply_floating_glass(hwnd, COLORREF(0x0001_0001), 234);
 
         if let Ok(mut s) = state().lock() {
             s.self_hwnd = Some(hwnd);
@@ -157,7 +172,7 @@ unsafe fn fetch_window_icon(hwnd: HWND) -> HICON {
         WPARAM(ICON_BIG as usize),
         LPARAM(0),
         SMTO_ABORTIFHUNG,
-        50,
+        40,
         Some(&mut res),
     )
     .0 != 0
@@ -165,14 +180,13 @@ unsafe fn fetch_window_icon(hwnd: HWND) -> HICON {
     {
         return HICON(res as *mut _);
     }
-
     if SendMessageTimeoutW(
         hwnd,
         WM_GETICON,
         WPARAM(ICON_SMALL as usize),
         LPARAM(0),
         SMTO_ABORTIFHUNG,
-        50,
+        40,
         Some(&mut res),
     )
     .0 != 0
@@ -180,7 +194,6 @@ unsafe fn fetch_window_icon(hwnd: HWND) -> HICON {
     {
         return HICON(res as *mut _);
     }
-
     let class_icon = GetClassLongPtrW(hwnd, GCLP_HICON);
     if class_icon != 0 {
         return HICON(class_icon as *mut _);
@@ -197,15 +210,12 @@ struct EnumCtx {
     topbar_hwnd: HWND,
     desktop_hwnd: Option<HWND>,
     fg_hwnd: HWND,
-    windows: Vec<(HWND, String, bool, HICON)>,
+    found: HashMap<isize, (HWND, String, bool)>,
 }
 
 unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let ctx = &mut *(lparam.0 as *mut EnumCtx);
-    if hwnd == ctx.self_hwnd || hwnd == ctx.topbar_hwnd {
-        return TRUE;
-    }
-    if ctx.desktop_hwnd == Some(hwnd) {
+    if hwnd == ctx.self_hwnd || hwnd == ctx.topbar_hwnd || ctx.desktop_hwnd == Some(hwnd) {
         return TRUE;
     }
     if !IsWindowVisible(hwnd).as_bool() {
@@ -231,17 +241,91 @@ unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     {
         return TRUE;
     }
-    let icon = fetch_window_icon(hwnd);
-    ctx.windows.push((hwnd, title, hwnd == ctx.fg_hwnd, icon));
+    ctx.found
+        .insert(hwnd.0 as isize, (hwnd, title, hwnd == ctx.fg_hwnd));
     TRUE
 }
 
-fn rebuild_items(dock_hwnd: HWND) {
-    let (topbar_hwnd, desktop_hwnd) = state()
+fn is_normal_app_focused(self_hwnd: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || fg == self_hwnd {
+            return false;
+        }
+        if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+            return false;
+        }
+        let ex = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
+        if (ex & WS_EX_TOOLWINDOW.0) != 0 {
+            return false;
+        }
+        let mut buf = [0u16; 64];
+        let len = GetWindowTextW(fg, &mut buf);
+        if len <= 0 {
+            return false;
+        }
+        let title = String::from_utf16_lossy(&buf[..len as usize]);
+        !(title == "Program Manager" || title.starts_with("WinDockLite"))
+    }
+}
+
+fn update_autohide(dock_hwnd: HWND) {
+    let mut pt = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut pt) };
+    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+
+    let keep_shown = launchpad::is_open()
+        || state().lock().map(|s| s.menu_open).unwrap_or(false)
+        || !is_normal_app_focused(dock_hwnd);
+
+    let currently_vis = state().lock().map(|s| s.visible).unwrap_or(true);
+    let should_show = if keep_shown {
+        true
+    } else if currently_vis {
+        pt.y >= screen_h - DOCK_HEIGHT - 14
+    } else {
+        pt.y >= screen_h - 3
+    };
+
+    if should_show != currently_vis {
+        if let Ok(mut s) = state().lock() {
+            s.visible = should_show;
+            if !should_show {
+                s.hover_index = None;
+            }
+        }
+        unsafe {
+            if should_show {
+                let screen_w = GetSystemMetrics(SM_CXSCREEN);
+                let w = state().lock().map(|s| s.last_width).unwrap_or(420).max(200);
+                let x = (screen_w - w) / 2;
+                let y = screen_h - DOCK_HEIGHT - DOCK_MARGIN_BOTTOM;
+                let _ = SetWindowPos(
+                    dock_hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    w,
+                    DOCK_HEIGHT,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                let _ = InvalidateRect(dock_hwnd, None, false);
+            } else {
+                let _ = ShowWindow(dock_hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+
+fn sync_items_if_changed(dock_hwnd: HWND, force: bool) {
+    let (topbar_hwnd, desktop_hwnd, visible) = state()
         .lock()
         .ok()
-        .map(|s| (s.topbar_hwnd.unwrap_or_default(), s.desktop_hwnd))
+        .map(|s| (s.topbar_hwnd.unwrap_or_default(), s.desktop_hwnd, s.visible))
         .unwrap_or_default();
+    if !visible && !force {
+        return;
+    }
 
     let mut ctx = unsafe {
         EnumCtx {
@@ -249,12 +333,57 @@ fn rebuild_items(dock_hwnd: HWND) {
             topbar_hwnd,
             desktop_hwnd,
             fg_hwnd: GetForegroundWindow(),
-            windows: Vec::new(),
+            found: HashMap::new(),
         }
     };
 
     unsafe {
         let _ = EnumWindows(Some(enum_windows_cb), LPARAM(&mut ctx as *mut _ as isize));
+    }
+
+    let (ordered_windows, tinfo) = {
+        let mut s = match state().lock() {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        // Remove closed windows while preserving exact order of existing windows!
+        s.tracked_order.retain(|id| ctx.found.contains_key(id));
+        // Append newly opened windows at the end (stable order, never jumps to center).
+        let mut new_ids: Vec<isize> = ctx
+            .found
+            .keys()
+            .copied()
+            .filter(|id| !s.tracked_order.contains(id))
+            .collect();
+        new_ids.sort_unstable();
+        s.tracked_order.extend(new_ids);
+
+        // Poll Recycle Bin only every 4 ticks (~6s) or when forced to keep idle CPU ~0%.
+        if force || s.trash_tick % 4 == 0 {
+            s.cached_trash = trash::query_trash();
+        }
+        s.trash_tick = s.trash_tick.wrapping_add(1);
+
+        let list: Vec<(HWND, String, bool)> = s
+            .tracked_order
+            .iter()
+            .filter_map(|id| ctx.found.get(id).cloned())
+            .take(12)
+            .collect();
+        (list, s.cached_trash)
+    };
+
+    let mut sig = format!("T:{}|", tinfo.item_count);
+    for (h, _, is_fg) in &ordered_windows {
+        sig.push_str(&format!("{}:{},", h.0 as isize, *is_fg as u8));
+    }
+
+    if !force {
+        if let Ok(s) = state().lock() {
+            if s.last_signature == sig {
+                return;
+            }
+        }
     }
 
     let mut items = vec![
@@ -275,29 +404,36 @@ fn rebuild_items(dock_hwnd: HWND) {
         },
     ];
 
-    for (hwnd, title, is_fg, icon) in ctx.windows.into_iter().take(12) {
+    for (hwnd, title, is_fg) in ordered_windows {
         let short = title.chars().take(24).collect::<String>();
+        let macos_key = icon_pack::map_app_to_macos_icon(&title);
+        let icon = if macos_key.is_some() {
+            HICON::default()
+        } else {
+            unsafe { fetch_window_icon(hwnd) }
+        };
         items.push(DockItem {
             label: short,
-            kind: DockItemKind::Window { hwnd, is_fg, icon },
+            kind: DockItemKind::Window {
+                hwnd,
+                is_fg,
+                icon,
+                macos_key,
+            },
             rect: RECT::default(),
         });
     }
 
-    // macOS vertical divider before Folders & Trash
     items.push(DockItem {
         label: String::new(),
         kind: DockItemKind::Separator,
         rect: RECT::default(),
     });
-
     items.push(DockItem {
         label: String::from("Downloads"),
         kind: DockItemKind::Downloads,
         rect: RECT::default(),
     });
-
-    let tinfo = trash::query_trash();
     let trash_label = if tinfo.item_count > 0 {
         format!("Trash ({})", tinfo.item_count)
     } else {
@@ -326,25 +462,38 @@ fn rebuild_items(dock_hwnd: HWND) {
     }
     let total_w = cur_x + pad_x;
 
-    unsafe {
-        let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let screen_h = GetSystemMetrics(SM_CYSCREEN);
-        let clamped_w = total_w.min(screen_w - 24);
-        let x = (screen_w - clamped_w) / 2;
-        let y = screen_h - DOCK_HEIGHT - DOCK_MARGIN_BOTTOM;
-        let _ = SetWindowPos(
-            dock_hwnd,
-            HWND_TOPMOST,
-            x,
-            y,
-            clamped_w,
-            DOCK_HEIGHT,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-    }
-
-    if let Ok(mut s) = state().lock() {
+    let (need_resize, is_vis) = {
+        let mut s = match state().lock() {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        let resized = s.last_width != total_w;
+        s.last_width = total_w;
+        s.last_signature = sig;
         s.items = items;
+        (resized, s.visible)
+    };
+
+    unsafe {
+        if need_resize && is_vis {
+            let screen_w = GetSystemMetrics(SM_CXSCREEN);
+            let screen_h = GetSystemMetrics(SM_CYSCREEN);
+            let clamped_w = total_w.min(screen_w - 24);
+            let x = (screen_w - clamped_w) / 2;
+            let y = screen_h - DOCK_HEIGHT - DOCK_MARGIN_BOTTOM;
+            let _ = SetWindowPos(
+                dock_hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                clamped_w,
+                DOCK_HEIGHT,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        if is_vis {
+            let _ = InvalidateRect(dock_hwnd, None, false);
+        }
     }
 }
 
@@ -379,14 +528,16 @@ unsafe extern "system" fn dock_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_CREATE => {
-            rebuild_items(hwnd);
-            SetTimer(hwnd, TIMER_DOCK_ID, 1200, None);
+            sync_items_if_changed(hwnd, true);
+            SetTimer(hwnd, TIMER_EDGE_ID, 120, None);
+            SetTimer(hwnd, TIMER_SYNC_ID, 1500, None);
             LRESULT(0)
         }
         WM_TIMER => {
-            if wparam.0 == TIMER_DOCK_ID {
-                rebuild_items(hwnd);
-                let _ = InvalidateRect(hwnd, None, false);
+            if wparam.0 == TIMER_EDGE_ID {
+                update_autohide(hwnd);
+            } else if wparam.0 == TIMER_SYNC_ID {
+                sync_items_if_changed(hwnd, false);
             }
             LRESULT(0)
         }
@@ -460,6 +611,9 @@ unsafe extern "system" fn dock_wnd_proc(
                         }
                     }
                     DockItemKind::Trash(info) => {
+                        if let Ok(mut s) = state().lock() {
+                            s.menu_open = true;
+                        }
                         if let Ok(menu) = CreatePopupMenu() {
                             let mb = info.total_bytes as f64 / (1024.0 * 1024.0);
                             let label = HSTRING::from(format!(
@@ -482,9 +636,11 @@ unsafe extern "system" fn dock_wnd_proc(
                             let _ = DestroyMenu(menu);
                             if cmd == CMD_EMPTY_TRASH {
                                 let _ = trash::empty_trash(Some(hwnd));
-                                rebuild_items(hwnd);
-                                let _ = InvalidateRect(hwnd, None, false);
+                                sync_items_if_changed(hwnd, true);
                             }
+                        }
+                        if let Ok(mut s) = state().lock() {
+                            s.menu_open = false;
                         }
                     }
                     DockItemKind::Separator => {}
@@ -498,6 +654,9 @@ unsafe extern "system" fn dock_wnd_proc(
             if let Some(item) = item {
                 match item.kind {
                     DockItemKind::Window { hwnd: target, .. } => {
+                        if let Ok(mut s) = state().lock() {
+                            s.menu_open = true;
+                        }
                         if let Ok(menu) = CreatePopupMenu() {
                             let _ = AppendMenuW(
                                 menu,
@@ -522,11 +681,13 @@ unsafe extern "system" fn dock_wnd_proc(
                                 let _ = PostMessageW(target, WM_CLOSE, WPARAM(0), LPARAM(0));
                             }
                         }
+                        if let Ok(mut s) = state().lock() {
+                            s.menu_open = false;
+                        }
                     }
                     DockItemKind::Trash(_) => {
                         let _ = trash::empty_trash(Some(hwnd));
-                        rebuild_items(hwnd);
-                        let _ = InvalidateRect(hwnd, None, false);
+                        sync_items_if_changed(hwnd, true);
                     }
                     _ => {}
                 }
@@ -545,14 +706,12 @@ unsafe extern "system" fn dock_wnd_proc(
             let mem_bmp = CreateCompatibleBitmap(hdc, w, h);
             let old_bmp = SelectObject(mem_dc, mem_bmp);
 
-            // Clear outside margin with transparent chroma key RGB(1,0,1)
             let clear_brush = CreateSolidBrush(COLORREF(0x0001_0001));
             FillRect(mem_dc, &rc, clear_brush);
             let _ = DeleteObject(clear_brush);
 
             let g = gdiplus_util::create_graphics(mem_dc);
 
-            // Frosted macOS Sierra/High Sierra light glass dock shelf
             gdiplus_util::fill_round_rect(
                 g,
                 1.0,
@@ -584,33 +743,37 @@ unsafe extern "system" fn dock_wnd_proc(
                     let icon_sz = if is_hover { ICON_HOVER_SIZE } else { ICON_BASE_SIZE };
                     let cx = (item.rect.left + item.rect.right) / 2;
                     let ix = cx - icon_sz / 2;
-                    let iy = if is_hover {
-                        TRAY_TOP + 2
-                    } else {
-                        TRAY_TOP + 8
-                    };
+                    let iy = if is_hover { TRAY_TOP + 2 } else { TRAY_TOP + 8 };
 
                     match &item.kind {
                         DockItemKind::Finder => {
-                            gdiplus_util::draw_finder_icon(g, ix as f32, iy as f32, icon_sz as f32);
+                            if !icon_pack::draw_named_icon(g, "finder", ix, iy, icon_sz) {
+                                gdiplus_util::draw_finder_icon(g, ix as f32, iy as f32, icon_sz as f32);
+                            }
                         }
                         DockItemKind::Launchpad => {
-                            gdiplus_util::draw_launchpad_icon(g, ix as f32, iy as f32, icon_sz as f32);
+                            if !icon_pack::draw_named_icon(g, "launchpad", ix, iy, icon_sz) {
+                                gdiplus_util::draw_launchpad_icon(g, ix as f32, iy as f32, icon_sz as f32);
+                            }
                         }
                         DockItemKind::Terminal => {
-                            gdiplus_util::draw_terminal_icon(g, ix as f32, iy as f32, icon_sz as f32);
+                            if !icon_pack::draw_named_icon(g, "terminal", ix, iy, icon_sz) {
+                                gdiplus_util::draw_terminal_icon(g, ix as f32, iy as f32, icon_sz as f32);
+                            }
                         }
                         DockItemKind::Downloads => {
                             gdiplus_util::draw_folder_icon(g, ix as f32, iy as f32, icon_sz as f32);
                         }
                         DockItemKind::Trash(info) => {
-                            gdiplus_util::draw_trash_icon(
-                                g,
-                                ix as f32,
-                                iy as f32,
-                                icon_sz as f32,
-                                info.item_count > 0,
-                            );
+                            if !icon_pack::draw_named_icon(g, "bin", ix, iy, icon_sz) {
+                                gdiplus_util::draw_trash_icon(
+                                    g,
+                                    ix as f32,
+                                    iy as f32,
+                                    icon_sz as f32,
+                                    info.item_count > 0,
+                                );
+                            }
                         }
                         DockItemKind::Separator => {
                             let sx = cx as f32;
@@ -624,39 +787,47 @@ unsafe extern "system" fn dock_wnd_proc(
                                 1.2,
                             );
                         }
-                        DockItemKind::Window { icon, is_fg, .. } => {
-                            if !icon.0.is_null() {
-                                let _ = DrawIconEx(
-                                    mem_dc,
-                                    ix,
-                                    iy,
-                                    *icon,
-                                    icon_sz,
-                                    icon_sz,
-                                    0,
-                                    None,
-                                    DI_NORMAL,
-                                );
-                            } else {
-                                gdiplus_util::fill_round_rect(
-                                    g,
-                                    ix as f32,
-                                    iy as f32,
-                                    icon_sz as f32,
-                                    icon_sz as f32,
-                                    10.0,
-                                    0xFF4A_80F0,
-                                );
+                        DockItemKind::Window {
+                            icon,
+                            is_fg,
+                            macos_key,
+                            ..
+                        } => {
+                            let drew_macos = macos_key
+                                .map(|k| icon_pack::draw_named_icon(g, k, ix, iy, icon_sz))
+                                .unwrap_or(false);
+                            if !drew_macos {
+                                if !icon.0.is_null() {
+                                    let _ = DrawIconEx(
+                                        mem_dc,
+                                        ix,
+                                        iy,
+                                        *icon,
+                                        icon_sz,
+                                        icon_sz,
+                                        0,
+                                        None,
+                                        DI_NORMAL,
+                                    );
+                                } else {
+                                    gdiplus_util::fill_round_rect(
+                                        g,
+                                        ix as f32,
+                                        iy as f32,
+                                        icon_sz as f32,
+                                        icon_sz as f32,
+                                        10.0,
+                                        0xFF4A_80F0,
+                                    );
+                                }
                             }
-                            // Classic macOS running-app indicator dot directly under icon
                             let dot_color = if *is_fg { 0xFF14_1418 } else { 0x9942_4854 };
                             gdiplus_util::fill_circle(g, cx as f32, (h - 5) as f32, 2.3, dot_color);
                         }
                     }
 
-                    // macOS hover tooltip bubble directly above hovered icon
                     if is_hover && !item.label.is_empty() {
-                        let tip_w = (item.label.len() as i32 * 7 + 18).clamp(64, 150);
+                        let tip_w = (item.label.len() as i32 * 7 + 18).clamp(64, 160);
                         let tip_x = (cx - tip_w / 2).clamp(4, w - tip_w - 4);
                         let tip_rc = RECT {
                             left: tip_x,

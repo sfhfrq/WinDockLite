@@ -1,6 +1,6 @@
 [package]
 name = "WinDockLite"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Ultra-lightweight macOS-inspired frosted glass desktop shell (Top Bar, Icon Dock, Launchpad, Trash, and Finder) for Windows written in pure Rust + Win32 API."
 license = "MIT"

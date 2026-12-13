@@ -40,14 +40,13 @@ flowchart TB
 
 ## Features
 
-- **macOS Frosted Glass Icon Dock + Hover Magnification (`dock.rs`, `gdiplus_util.rs`)**:
-  - Floating translucent frosted-glass dock shelf with pure icon-only macOS styling, hover zoom + floating tooltip bubble, vertical divider, active-app dot indicators, **Finder**, **Launchpad**, **Terminal**, live running app icons (`WM_GETICON`), **Downloads**, and **Trash** with Recycle Bin item count & `Empty Trash`
-- **Fullscreen macOS Launchpad (`launchpad.rs`)**:
-  - 7×5 frosted glass app launcher grid auto-populated from Windows Start Menu shortcuts with native extracted icons, instant type-to-search filtering, keyboard & mouse-wheel pagination (`Esc` to close, `Enter` to launch)
-- **Frosted macOS Menu Bar & Control Center (`topbar.rs`)**:
-  - Crisp light-glass macOS menu bar with system menu, active app title, `File` / `Apps` / `Go` / `System` menus, vector **Wi-Fi**, **Speaker/Audio** (click mute, scroll wheel ±5%), **Battery** icon + %, live **CPU/RAM**, **Clock**, **Spotlight Search**, minimalist 3rd-party **System Tray**, and `Exit`
-- **Wallpaper-Aware Desktop Canvas (`desktop.rs`)**:
-  - Renders your existing Windows desktop wallpaper automatically when `explorer.exe` is stopped (read-only Registry lookup) with a fast custom right-click menu
+- **Smart Auto-Hide Top Bar & Dock (`topbar.rs`, `dock.rs`)**: Automatically hides when working in application windows and reveals smoothly when your cursor touches the top or bottom screen edges; stays visible on Desktop and Launchpad.
+- **Authentic macOS Icon Pack (`icon_pack.rs`, `assets/icons/`)**: Uses bundled macOS PNG icons across Dock and Launchpad (Finder, Launchpad, Terminal, Safari/Browsers, Messages/Chat, Notes, Settings, Music, Photos, Trash, etc.) with native `HICON` fallback.
+- **Stable Dock Order + Hover Zoom (`dock.rs`)**: Running app icons stay fixed in insertion order when switching apps (never jumping around), with hover magnification, floating tooltips, active-app dot indicators, and Trash.
+- **Floating macOS Traffic-Light Controls (`traffic_lights.rs`)**: Lightweight non-intrusive Red/Yellow/Green pill (`Close` / `Minimize` / `Maximize-Restore`) that tracks the top-left corner of the active application window without DLL injection.
+- **Interactive Top Bar Control Center Flyouts (`flyouts.rs`)**: Click **Audio** (draggable Volume slider + Mute + `mmsys.cpl`), **Wi-Fi** (connection status + `ms-settings:network-wifi` + `ncpa.cpl`), or **Battery** (charge level, remaining time, 1-click Power Saver / Balanced / High Performance switcher + `powercfg.cpl`).
+- **Modern macOS Finder (`finder.rs`)**: Custom GDI+ borderless window with built-in traffic lights, Back/Forward, breadcrumb path, Favorites & Locations sidebar, Grid (large sky-blue folder icons + dates) & List view toggle, click-to-search filter, and custom right-click context menu.
+- **Fullscreen macOS Launchpad (`launchpad.rs`)**: 7×5 frosted glass app grid with `<` / `>` page navigation arrows, click-to-activate Search bar, and instant app launching.
 - **Lightweight Finder (`finder.rs`)**:
   - Pure `std::fs` directory browser with sidebar shortcuts (`Home`, `Desktop`, `Documents`, `Downloads`, Drives)
   - Custom fast right-click context menu (`Open`, `Open Folder in Terminal`, `Copy`, `Cut`, `Paste Here`, `Move to Trash`, `Delete Permanently`) — zero third-party Explorer shell extension lag

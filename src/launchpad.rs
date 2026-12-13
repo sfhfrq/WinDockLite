@@ -26,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::dwm_glass;
 use crate::gdiplus_util;
+use crate::icon_pack;
 
 const COLS: usize = 7;
 const ROWS: usize = 5;
@@ -36,6 +37,7 @@ struct AppShortcut {
     name: String,
     path: PathBuf,
     icon: HICON,
+    macos_key: Option<&'static str>,
 }
 
 struct TileHit {
@@ -48,9 +50,13 @@ struct LaunchpadState {
     apps: Vec<AppShortcut>,
     loaded: bool,
     query: String,
+    search_active: bool,
     page: usize,
     hover_app_index: Option<usize>,
     tile_hits: Vec<TileHit>,
+    search_rect: RECT,
+    prev_btn_rect: RECT,
+    next_btn_rect: RECT,
 }
 
 unsafe impl Send for LaunchpadState {}
@@ -64,9 +70,13 @@ fn state() -> &'static Mutex<LaunchpadState> {
             apps: Vec::new(),
             loaded: false,
             query: String::new(),
+            search_active: false,
             page: 0,
             hover_app_index: None,
             tile_hits: Vec::new(),
+            search_rect: RECT::default(),
+            prev_btn_rect: RECT::default(),
+            next_btn_rect: RECT::default(),
         })
     })
 }
@@ -85,6 +95,15 @@ pub fn register_class(hinstance: HINSTANCE) -> windows::core::Result<()> {
         RegisterClassExW(&wc);
     }
     Ok(())
+}
+
+pub fn is_open() -> bool {
+    state()
+        .lock()
+        .ok()
+        .and_then(|s| s.hwnd)
+        .map(|h| unsafe { IsWindowVisible(h).as_bool() })
+        .unwrap_or(false)
 }
 
 fn scan_shortcuts_dir(dir: &Path, map: &mut BTreeMap<String, PathBuf>) {
@@ -149,8 +168,18 @@ fn ensure_apps_loaded() {
 
     let mut apps = Vec::with_capacity(found.len());
     for (name, path) in found {
-        let icon = extract_shortcut_icon(&path);
-        apps.push(AppShortcut { name, path, icon });
+        let macos_key = icon_pack::map_app_to_macos_icon(&name);
+        let icon = if macos_key.is_some() {
+            HICON::default()
+        } else {
+            extract_shortcut_icon(&path)
+        };
+        apps.push(AppShortcut {
+            name,
+            path,
+            icon,
+            macos_key,
+        });
     }
 
     if let Ok(mut s) = state().lock() {
@@ -166,7 +195,6 @@ fn ensure_apps_loaded() {
     }
 }
 
-/// Toggles the fullscreen macOS Launchpad app drawer.
 pub fn toggle() {
     ensure_apps_loaded();
 
@@ -178,6 +206,7 @@ pub fn toggle() {
             } else {
                 if let Ok(mut s) = state().lock() {
                     s.query.clear();
+                    s.search_active = false;
                     s.page = 0;
                     s.hover_app_index = None;
                 }
@@ -189,7 +218,8 @@ pub fn toggle() {
                     0,
                     crate::topbar::TOPBAR_HEIGHT,
                     screen_w,
-                    (screen_h - crate::topbar::TOPBAR_HEIGHT - crate::dock::DOCK_HEIGHT - 14).max(300),
+                    (screen_h - crate::topbar::TOPBAR_HEIGHT - crate::dock::DOCK_HEIGHT + 12)
+                        .max(300),
                     SWP_SHOWWINDOW,
                 );
                 let _ = ShowWindow(hwnd, SW_SHOW);
@@ -206,7 +236,7 @@ pub fn toggle() {
         let screen_w = GetSystemMetrics(SM_CXSCREEN);
         let screen_h = GetSystemMetrics(SM_CYSCREEN);
         let top = crate::topbar::TOPBAR_HEIGHT;
-        let height = (screen_h - top - crate::dock::DOCK_HEIGHT - 14).max(300);
+        let height = (screen_h - top - crate::dock::DOCK_HEIGHT + 12).max(300);
 
         if let Ok(hwnd) = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -226,6 +256,7 @@ pub fn toggle() {
             if let Ok(mut s) = state().lock() {
                 s.hwnd = Some(hwnd);
                 s.query.clear();
+                s.search_active = false;
                 s.page = 0;
             }
             let _ = ShowWindow(hwnd, SW_SHOW);
@@ -268,6 +299,10 @@ fn launch_app_index(idx: usize) {
     }
 }
 
+fn rect_contains(r: RECT, pt: POINT) -> bool {
+    pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom
+}
+
 unsafe extern "system" fn launchpad_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -279,8 +314,20 @@ unsafe extern "system" fn launchpad_wnd_proc(
         WM_KEYDOWN => {
             let vk = wparam.0 as u32;
             match vk {
-                0x1B /* VK_ESCAPE */ => hide(),
-                0x0D /* VK_RETURN */ => {
+                0x1B /* ESC */ => {
+                    let was_search = state().lock().map(|s| s.search_active).unwrap_or(false);
+                    if was_search {
+                        if let Ok(mut s) = state().lock() {
+                            s.search_active = false;
+                            s.query.clear();
+                            s.page = 0;
+                        }
+                        let _ = InvalidateRect(hwnd, None, false);
+                    } else {
+                        hide();
+                    }
+                }
+                0x0D /* ENTER */ => {
                     let first = state()
                         .lock()
                         .ok()
@@ -289,14 +336,20 @@ unsafe extern "system" fn launchpad_wnd_proc(
                         launch_app_index(idx);
                     }
                 }
-                0x08 /* VK_BACK */ => {
+                0x08 /* BACKSPACE */ => {
+                    let mut changed = false;
                     if let Ok(mut s) = state().lock() {
-                        s.query.pop();
-                        s.page = 0;
+                        if s.search_active && !s.query.is_empty() {
+                            s.query.pop();
+                            s.page = 0;
+                            changed = true;
+                        }
                     }
-                    let _ = InvalidateRect(hwnd, None, false);
+                    if changed {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
                 }
-                0x25 /* VK_LEFT */ => {
+                0x25 /* LEFT */ => {
                     if let Ok(mut s) = state().lock() {
                         if s.page > 0 {
                             s.page -= 1;
@@ -304,7 +357,7 @@ unsafe extern "system" fn launchpad_wnd_proc(
                     }
                     let _ = InvalidateRect(hwnd, None, false);
                 }
-                0x27 /* VK_RIGHT */ => {
+                0x27 /* RIGHT */ => {
                     if let Ok(mut s) = state().lock() {
                         let total = filtered_indices(&s).len();
                         let max_page = total.saturating_sub(1) / PER_PAGE;
@@ -319,15 +372,19 @@ unsafe extern "system" fn launchpad_wnd_proc(
             LRESULT(0)
         }
         WM_CHAR => {
-            if let Some(ch) = char::from_u32(wparam.0 as u32) {
-                if !ch.is_control() {
-                    if let Ok(mut s) = state().lock() {
-                        if s.query.len() < 40 {
-                            s.query.push(ch);
-                            s.page = 0;
+            // Only type into Search after the user explicitly clicks the Search bar!
+            let search_on = state().lock().map(|s| s.search_active).unwrap_or(false);
+            if search_on {
+                if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                    if !ch.is_control() {
+                        if let Ok(mut s) = state().lock() {
+                            if s.query.len() < 40 {
+                                s.query.push(ch);
+                                s.page = 0;
+                            }
                         }
+                        let _ = InvalidateRect(hwnd, None, false);
                     }
-                    let _ = InvalidateRect(hwnd, None, false);
                 }
             }
             LRESULT(0)
@@ -349,12 +406,13 @@ unsafe extern "system" fn launchpad_wnd_proc(
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let pt = POINT { x, y };
             let mut changed = false;
             if let Ok(mut s) = state().lock() {
                 let hovered = s
                     .tile_hits
                     .iter()
-                    .find(|t| x >= t.rect.left && x <= t.rect.right && y >= t.rect.top && y <= t.rect.bottom)
+                    .find(|t| rect_contains(t.rect, pt))
                     .map(|t| t.app_index);
                 if s.hover_app_index != hovered {
                     s.hover_app_index = hovered;
@@ -370,22 +428,60 @@ unsafe extern "system" fn launchpad_wnd_proc(
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let pt = POINT { x, y };
-            let clicked = state().lock().ok().and_then(|s| {
-                s.tile_hits
-                    .iter()
-                    .find(|t| {
-                        pt.x >= t.rect.left
-                            && pt.x <= t.rect.right
-                            && pt.y >= t.rect.top
-                            && pt.y <= t.rect.bottom
-                    })
-                    .map(|t| t.app_index)
-            });
 
-            if let Some(idx) = clicked {
-                launch_app_index(idx);
-            } else {
-                hide();
+            enum ClickOutcome {
+                SearchToggle,
+                PrevPage,
+                NextPage,
+                LaunchApp(usize),
+                Dismiss,
+            }
+
+            let outcome = state()
+                .lock()
+                .ok()
+                .map(|s| {
+                    if rect_contains(s.search_rect, pt) {
+                        ClickOutcome::SearchToggle
+                    } else if rect_contains(s.prev_btn_rect, pt) {
+                        ClickOutcome::PrevPage
+                    } else if rect_contains(s.next_btn_rect, pt) {
+                        ClickOutcome::NextPage
+                    } else if let Some(hit) = s.tile_hits.iter().find(|t| rect_contains(t.rect, pt)) {
+                        ClickOutcome::LaunchApp(hit.app_index)
+                    } else {
+                        ClickOutcome::Dismiss
+                    }
+                })
+                .unwrap_or(ClickOutcome::Dismiss);
+
+            match outcome {
+                ClickOutcome::SearchToggle => {
+                    if let Ok(mut s) = state().lock() {
+                        s.search_active = true;
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                ClickOutcome::PrevPage => {
+                    if let Ok(mut s) = state().lock() {
+                        if s.page > 0 {
+                            s.page -= 1;
+                        }
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                ClickOutcome::NextPage => {
+                    if let Ok(mut s) = state().lock() {
+                        let total = filtered_indices(&s).len();
+                        let max_page = total.saturating_sub(1) / PER_PAGE;
+                        if s.page < max_page {
+                            s.page += 1;
+                        }
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                ClickOutcome::LaunchApp(idx) => launch_app_index(idx),
+                ClickOutcome::Dismiss => hide(),
             }
             LRESULT(0)
         }
@@ -397,63 +493,75 @@ unsafe extern "system" fn launchpad_wnd_proc(
             let w = (rc.right - rc.left).max(1);
             let h = (rc.bottom - rc.top).max(1);
 
-            // Double-buffered flicker-free offscreen render.
             let mem_dc = CreateCompatibleDC(hdc);
             let mem_bmp = CreateCompatibleBitmap(hdc, w, h);
             let old_bmp = SelectObject(mem_dc, mem_bmp);
 
-            // Frosted macOS Launchpad muted slate backdrop
-            let bg = CreateSolidBrush(COLORREF(0x0046_3C36)); // #363C46
+            let bg = CreateSolidBrush(COLORREF(0x0046_3C36));
             FillRect(mem_dc, &rc, bg);
             let _ = DeleteObject(bg);
 
             let g = gdiplus_util::create_graphics(mem_dc);
 
-            // Top centered Search pill (matches macOS Launchpad)
             let search_w = 270;
             let search_h = 30;
             let search_x = (w - search_w) / 2;
-            let search_y = 22;
-            gdiplus_util::fill_round_rect(
-                g,
-                search_x as f32,
-                search_y as f32,
-                search_w as f32,
-                search_h as f32,
-                8.0,
-                0x38FF_FFFF,
-            );
-            gdiplus_util::stroke_round_rect(
-                g,
-                search_x as f32,
-                search_y as f32,
-                search_w as f32,
-                search_h as f32,
-                8.0,
-                0x66FF_FFFF,
-                1.0,
-            );
-            gdiplus_util::draw_search_icon(
-                g,
-                (search_x + 12) as f32,
-                (search_y + 8) as f32,
-                14.0,
-                0xDDFF_FFFF,
-            );
+            let search_y = 20;
+            let search_rect = RECT {
+                left: search_x,
+                top: search_y,
+                right: search_x + search_w,
+                bottom: search_y + search_h,
+            };
 
             let search_font: HFONT =
                 CreateFontW(16, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 5, 0, w!("Segoe UI"));
+            let arrow_font: HFONT =
+                CreateFontW(24, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 5, 0, w!("Segoe UI"));
             let label_font: HFONT =
                 CreateFontW(14, 0, 0, 0, 500, 0, 0, 0, 0, 0, 0, 5, 0, w!("Segoe UI"));
             SetBkMode(mem_dc, TRANSPARENT);
 
             let mut hits = Vec::new();
+            let mut prev_rect = RECT::default();
+            let mut next_rect = RECT::default();
 
             if let Ok(s) = state().lock() {
+                // Search pill (only active after clicking it!)
+                gdiplus_util::fill_round_rect(
+                    g,
+                    search_x as f32,
+                    search_y as f32,
+                    search_w as f32,
+                    search_h as f32,
+                    8.0,
+                    if s.search_active { 0x4EFF_FFFF } else { 0x2EFF_FFFF },
+                );
+                gdiplus_util::stroke_round_rect(
+                    g,
+                    search_x as f32,
+                    search_y as f32,
+                    search_w as f32,
+                    search_h as f32,
+                    8.0,
+                    if s.search_active { 0xFF4A_A0FF } else { 0x66FF_FFFF },
+                    if s.search_active { 1.6 } else { 1.0 },
+                );
+                gdiplus_util::draw_search_icon(
+                    g,
+                    (search_x + 12) as f32,
+                    (search_y + 8) as f32,
+                    14.0,
+                    0xDDFF_FFFF,
+                );
+
                 let old_f = SelectObject(mem_dc, search_font);
-                let search_text = if s.query.is_empty() {
+                let search_text = if s.query.is_empty() && !s.search_active {
                     SetTextColor(mem_dc, COLORREF(0x00C8_CCD4));
-                    String::from("Search")
+                    String::from("Click to Search")
+                } else if s.search_active {
+                    SetTextColor(mem_dc, COLORREF(0x00FF_FFFF));
+                    format!("{}|", s.query)
                 } else {
                     SetTextColor(mem_dc, COLORREF(0x00FF_FFFF));
                     s.query.clone()
@@ -474,15 +582,36 @@ unsafe extern "system" fn launchpad_wnd_proc(
                 );
                 SelectObject(mem_dc, old_f);
 
-                // Grid layout (7x5 like macOS Launchpad)
                 let filtered = filtered_indices(&s);
                 let total_pages = (filtered.len().max(1) + PER_PAGE - 1) / PER_PAGE;
                 let cur_page = s.page.min(total_pages.saturating_sub(1));
                 let start = cur_page * PER_PAGE;
                 let page_slice = &filtered[start..(start + PER_PAGE).min(filtered.len())];
 
-                let margin_x = (w as f32 * 0.08) as i32;
-                let top_y = search_y + search_h + 26;
+                // Left / Right page navigation circular buttons (< and >)
+                let btn_sz = 46;
+                let btn_y = (h - btn_sz) / 2;
+                let old_af = SelectObject(mem_dc, arrow_font);
+                SetTextColor(mem_dc, COLORREF(0x00FF_FFFF));
+                if cur_page > 0 {
+                    prev_rect = RECT { left: 18, top: btn_y, right: 18 + btn_sz, bottom: btn_y + btn_sz };
+                    gdiplus_util::fill_circle(g, (18 + btn_sz / 2) as f32, (btn_y + btn_sz / 2) as f32, 22.0, 0x44FF_FFFF);
+                    let mut lt = [b'<' as u16];
+                    let mut r = prev_rect;
+                    DrawTextW(mem_dc, &mut lt, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                }
+                if cur_page + 1 < total_pages {
+                    next_rect = RECT { left: w - 18 - btn_sz, top: btn_y, right: w - 18, bottom: btn_y + btn_sz };
+                    gdiplus_util::fill_circle(g, (w - 18 - btn_sz / 2) as f32, (btn_y + btn_sz / 2) as f32, 22.0, 0x44FF_FFFF);
+                    let mut gt = [b'>' as u16];
+                    let mut r = next_rect;
+                    DrawTextW(mem_dc, &mut gt, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                }
+                SelectObject(mem_dc, old_af);
+
+                // Grid layout (7x5)
+                let margin_x = 84;
+                let top_y = search_y + search_h + 24;
                 let bottom_margin = 44;
                 let grid_w = (w - margin_x * 2).max(400);
                 let grid_h = (h - top_y - bottom_margin).max(200);
@@ -498,9 +627,9 @@ unsafe extern "system" fn launchpad_wnd_proc(
                     let cx = margin_x + col * cell_w;
                     let cy = top_y + row * cell_h;
                     let tile_rc = RECT {
-                        left: cx + 8,
+                        left: cx + 6,
                         top: cy + 4,
-                        right: cx + cell_w - 8,
+                        right: cx + cell_w - 6,
                         bottom: cy + cell_h - 6,
                     };
 
@@ -517,32 +646,39 @@ unsafe extern "system" fn launchpad_wnd_proc(
                     }
 
                     let app = &s.apps[app_idx];
-                    let icon_sz = 48;
+                    let icon_sz = 50;
                     let icon_x = (tile_rc.left + tile_rc.right - icon_sz) / 2;
                     let icon_y = tile_rc.top + 8;
 
-                    if !app.icon.0.is_null() {
-                        let _ = DrawIconEx(
-                            mem_dc,
-                            icon_x,
-                            icon_y,
-                            app.icon,
-                            icon_sz,
-                            icon_sz,
-                            0,
-                            None,
-                            DI_NORMAL,
-                        );
-                    } else {
-                        gdiplus_util::fill_round_rect(
-                            g,
-                            icon_x as f32,
-                            icon_y as f32,
-                            icon_sz as f32,
-                            icon_sz as f32,
-                            12.0,
-                            0xFF4A_90E2,
-                        );
+                    let drew_macos = app
+                        .macos_key
+                        .map(|k| icon_pack::draw_named_icon(g, k, icon_x, icon_y, icon_sz))
+                        .unwrap_or(false);
+
+                    if !drew_macos {
+                        if !app.icon.0.is_null() {
+                            let _ = DrawIconEx(
+                                mem_dc,
+                                icon_x,
+                                icon_y,
+                                app.icon,
+                                icon_sz,
+                                icon_sz,
+                                0,
+                                None,
+                                DI_NORMAL,
+                            );
+                        } else {
+                            gdiplus_util::fill_round_rect(
+                                g,
+                                icon_x as f32,
+                                icon_y as f32,
+                                icon_sz as f32,
+                                icon_sz as f32,
+                                12.0,
+                                0xFF4A_90E2,
+                            );
+                        }
                     }
 
                     let mut text_rc = RECT {
@@ -568,7 +704,6 @@ unsafe extern "system" fn launchpad_wnd_proc(
 
                 SelectObject(mem_dc, old_lf);
 
-                // Page indicator dots at bottom center
                 if total_pages > 1 {
                     let dot_gap = 16;
                     let total_dot_w = (total_pages as i32 - 1) * dot_gap;
@@ -589,10 +724,14 @@ unsafe extern "system" fn launchpad_wnd_proc(
 
             if let Ok(mut s) = state().lock() {
                 s.tile_hits = hits;
+                s.search_rect = search_rect;
+                s.prev_btn_rect = prev_rect;
+                s.next_btn_rect = next_rect;
             }
 
             gdiplus_util::delete_graphics(g);
             let _ = DeleteObject(search_font);
+            let _ = DeleteObject(arrow_font);
             let _ = DeleteObject(label_font);
 
             let _ = BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);

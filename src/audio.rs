@@ -43,6 +43,17 @@ pub fn toggle_mute() -> AudioState {
     read_audio_state()
 }
 
+/// Sets master output volume directly to `scalar` (0.0..=1.0).
+pub fn set_volume_scalar(scalar: f32) {
+    if let Ok(ep) = get_endpoint_volume() {
+        unsafe {
+            let next = scalar.clamp(0.0, 1.0);
+            let _ = ep.SetMasterVolumeLevelScalar(next, std::ptr::null());
+            let _ = ep.SetMute(next <= 0.001, std::ptr::null());
+        }
+    }
+}
+
 /// Adjusts master output volume by `delta` (e.g. `+0.05` or `-0.05`).
 pub fn adjust_volume(delta: f32) -> AudioState {
     if let Ok(ep) = get_endpoint_volume() {

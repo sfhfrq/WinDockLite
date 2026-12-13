@@ -5,11 +5,14 @@ mod desktop;
 mod dock;
 mod dwm_glass;
 mod finder;
+mod flyouts;
 mod gdiplus_util;
+mod icon_pack;
 mod launchpad;
 mod shell_mode;
 mod sys_metrics;
 mod topbar;
+mod traffic_lights;
 mod trash;
 mod tray_host;
 
@@ -51,6 +54,7 @@ fn run(replace_explorer: bool) -> windows::core::Result<()> {
 
     finder::register_class(hinstance)?;
     launchpad::register_class(hinstance)?;
+    flyouts::register_class(hinstance)?;
 
     let desktop_hwnd = if _shell_guard.is_explorer_replaced() {
         let _tray_hwnd = tray_host::start_if_explorer_absent(hinstance);
@@ -61,6 +65,7 @@ fn run(replace_explorer: bool) -> windows::core::Result<()> {
 
     let topbar_hwnd = topbar::create(hinstance)?;
     let _dock_hwnd = dock::create(hinstance, topbar_hwnd, desktop_hwnd)?;
+    let _traffic_hwnd = traffic_lights::create(hinstance)?;
 
     let mut msg = MSG::default();
     unsafe {
